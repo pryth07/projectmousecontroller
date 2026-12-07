@@ -1,0 +1,178 @@
+{
+  "controller_index": 0,
+  "poll_rate_hz": 240,
+  "cursor": {
+    "default_speed": 1200.0,
+    "focus_multiplier": 0.5,
+    "fast_multiplier": 2.0,
+    "left_stick_deadzone": 0.15,
+    "trigger_threshold": 0.2,
+    "response_curve": 1.5
+  },
+  "scroll": {
+    "speed": 18.0,
+    "right_stick_deadzone": 0.16,
+    "invert_y": false,
+    "invert_x": false
+  },
+  "overlay": {
+    "visible_on_start": true,
+    "horizontal_pos": 0.0,
+    "vertical_pos": 100.0,
+    "background_opacity": 0.0,
+    "cursor_hover_prompt": true,
+    "width": 310.0,
+    "height": 690.0,
+    "hold_ring_duration_ms": 500
+  },
+  "macros": [
+    {
+      "name": "Macro_1",
+      "loop_count": 1,
+      "hold_to_loop": false,
+      "steps": [
+        { "step": "key_down", "key": "Ctrl" },
+        { "step": "key_tap", "key": "C" },
+        { "step": "key_up", "key": "Ctrl" }
+      ]
+    }
+  ],
+  "ignored_duplicate_warnings": [],
+  "bindings": {
+    "A": {
+      "type": "mouse",
+      "button": "left",
+      "hold": true,
+      "label": "Left Click",
+      "show_hold_ring": false
+    },
+    "B": {
+      "type": "mouse",
+      "button": "back",
+      "hold": true,
+      "label": "Mouse Backward",
+      "show_hold_ring": false
+    },
+    "DPadDown": {
+      "type": "key",
+      "keys": ["Down"],
+      "hold": true,
+      "label": "Arrow Down",
+      "show_hold_ring": false
+    },
+    "DPadLeft": {
+      "type": "key",
+      "keys": ["Left"],
+      "hold": true,
+      "label": "Arrow Left",
+      "show_hold_ring": false
+    },
+    "DPadRight": {
+      "type": "key",
+      "keys": ["Right"],
+      "hold": true,
+      "label": "Arrow Right",
+      "show_hold_ring": false
+    },
+    "DPadUp": {
+      "type": "key",
+      "keys": ["Up"],
+      "hold": true,
+      "label": "Arrow Up",
+      "show_hold_ring": false
+    },
+    "LB": {
+      "type": "key",
+      "keys": ["Ctrl"],
+      "hold": true,
+      "label": "Ctrl (Hold)",
+      "show_hold_ring": false
+    },
+    "LB+RB+A": {
+      "type": "key",
+      "keys": ["Ctrl", "W"],
+      "hold": false,
+      "label": "Ctrl + W",
+      "show_hold_ring": false
+    },
+    "LB+RB+B": {
+      "type": "key",
+      "keys": ["Alt", "F4"],
+      "hold": false,
+      "label": "Alt + F4",
+      "show_hold_ring": false
+    },
+    "LB+RB+Select": {
+      "type": "toggle_overlay",
+      "label": "Toggle Overlay"
+    },
+    "LB+RB+Y": {
+      "type": "key",
+      "keys": ["Ctrl", "Shift", "T"],
+      "hold": false,
+      "label": "Ctrl + Shift + T",
+      "show_hold_ring": false
+    },
+    "LS": {
+      "type": "mouse",
+      "button": "middle",
+      "hold": true,
+      "label": "Middle Click",
+      "show_hold_ring": false
+    },
+    "LT": {
+      "type": "cursor_speed",
+      "mode": "fast",
+      "multiplier": 2.0,
+      "label": "Fast Cursor (2x)"
+    },
+    "RB": {
+      "type": "mouse",
+      "button": "right",
+      "hold": true,
+      "label": "Right Click",
+      "show_hold_ring": false
+    },
+    "RS": {
+      "type": "mouse",
+      "button": "right",
+      "hold": true,
+      "label": "Right Click",
+      "show_hold_ring": false
+    },
+    "RT": {
+      "type": "cursor_speed",
+      "mode": "focus",
+      "multiplier": 0.5,
+      "label": "Focus Mode (0.5x)"
+    },
+    "Select": {
+      "type": "key",
+      "keys": ["Esc"],
+      "hold": false,
+      "label": "Esc",
+      "show_hold_ring": false
+    },
+    "Start": {
+      "type": "key",
+      "keys": ["Win", "D"],
+      "hold": false,
+      "label": "Win + D",
+      "show_hold_ring": false
+    },
+    "X": {
+      "type": "hold_modifier_tap",
+      "hold_keys": ["Alt"],
+      "tap_keys": ["Tab"],
+      "label": "Alt (Hold) + Tab",
+      "show_hold_ring": true
+    },
+    "Y": {
+      "type": "mouse",
+      "button": "forward",
+      "hold": true,
+      "label": "Mouse Forward",
+      "show_hold_ring": false
+    }
+  }
+}
