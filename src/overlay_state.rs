@@ -199,8 +199,10 @@ impl SpeedMode {
 #[derive(Debug, Clone)]
 pub struct HoverLinkButtons {
     pub left_click: Option<XboxButton>,
+    #[allow(dead_code)]
     pub middle_click: Option<XboxButton>,
     /// Only ONE button is displayed for right-click even if both RS & RB are bound.
+    #[allow(dead_code)]
     pub right_click: Option<XboxButton>,
 }
 
@@ -239,6 +241,12 @@ pub struct OverlayState {
     pub hover_link_buttons: HoverLinkButtons,
     /// True when the Windows cursor is hovering over a clickable/link select (`IDC_HAND`) or simulated.
     pub cursor_hovering_link: bool,
+    /// Mirrors `settings.overlay.cursor_hover_prompt` so background monitor can wake/hide popup HWND.
+    pub hover_prompt_enabled: bool,
+    /// Preview toggle to simulate holding the Left Click button for testing the hold progress ring.
+    pub demo_hold_left_click: bool,
+    /// When true, overlays temporarily unlock mouse passthrough so user can drag them directly on desktop.
+    pub overlay_drag_unlocked: bool,
     /// Cursor screen position in physical Windows pixels `(x, y)`.
     pub cursor_screen_pos: [i32; 2],
     /// Optional status text for last triggered macro.
@@ -285,6 +293,9 @@ impl Default for OverlayState {
             combos: Vec::new(),
             hover_link_buttons: HoverLinkButtons::default(),
             cursor_hovering_link: false,
+            hover_prompt_enabled: true,
+            demo_hold_left_click: false,
+            overlay_drag_unlocked: false,
             cursor_screen_pos: [0, 0],
             last_action_text: String::new(),
             revision: 1,

@@ -218,10 +218,14 @@ pub fn spawn_cursor_hover_monitor(
     std::thread::spawn(move || {
         let mut last_hover = false;
         let mut last_pos = [0i32; 2];
+        let mut last_popup_shown = false;
 
         while running.load(Ordering::Relaxed) {
             let info = win_input::get_cursor_hover_info();
             let hovering = info.is_link_hand || demo_force_hover.load(Ordering::Relaxed);
+
+            let mut popup_should_show = last_popup_shown;
+            let mut drag_unlocked = false;
 
             if hovering != last_hover || (hovering && info.screen_pos != last_pos) {
                 last_hover = hovering;
@@ -230,7 +234,24 @@ pub fn spawn_cursor_hover_monitor(
                     state.cursor_hovering_link = hovering;
                     state.cursor_screen_pos = info.screen_pos;
                     state.bump_revision();
+                    drag_unlocked = state.overlay_drag_unlocked;
+                    popup_should_show =
+                        (state.hover_prompt_enabled && hovering) || drag_unlocked;
                 }
+            } else if let Ok(state) = overlay.read() {
+                drag_unlocked = state.overlay_drag_unlocked;
+                popup_should_show =
+                    (state.hover_prompt_enabled && state.cursor_hovering_link) || drag_unlocked;
+            }
+
+            // Wake/hide the native overlay HWND directly so it works even when MainApp is minimized.
+            if popup_should_show != last_popup_shown {
+                last_popup_shown = popup_should_show;
+                win_input::sync_overlay_window_win32(
+                    crate::overlay_app::HOVER_WINDOW_TITLE,
+                    popup_should_show,
+                    !drag_unlocked,
+                );
             }
 
             std::thread::sleep(Duration::from_millis(25));
