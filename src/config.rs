@@ -48,10 +48,20 @@ pub struct OverlaySettings {
     pub horizontal_pos: f32,
     /// Vertical screen position percentage `0.0` (top) .. `100.0` (bottom). Default: `100.0` (bottom-left).
     pub vertical_pos: f32,
+    /// Scale factor for the Main HUD overlay (`0.55` .. `1.50`). Default: `0.90`.
+    pub hud_scale: f32,
     /// Optional subtle HUD background opacity `0.0` .. `100.0`. Default: `0.0` (fully transparent).
     pub background_opacity: f32,
-    /// Show near-cursor Click/Drag GTA-6 prompt when hovering clickable/link select (`IDC_HAND`).
+    /// Show bottom-right action prompt when hovering clickable/link select (`IDC_HAND`).
     pub cursor_hover_prompt: bool,
+    /// Horizontal screen position percentage `0.0` (left) .. `100.0` (right) for the link pop-up.
+    pub hover_horizontal_pos: f32,
+    /// Vertical screen position percentage `0.0` (top) .. `100.0` (bottom) for the link pop-up.
+    pub hover_vertical_pos: f32,
+    /// Scale factor for the clickable-link pop-up (`0.55` .. `1.60`). Default: `0.80`.
+    pub hover_scale: f32,
+    /// Optional subtle background opacity `0.0` .. `100.0` for the link pop-up. Default: `0.0` (transparent).
+    pub hover_background_opacity: f32,
     pub width: f32,
     pub height: f32,
     pub hold_ring_duration_ms: u64,
@@ -341,12 +351,17 @@ impl Default for OverlaySettings {
         Self {
             visible_on_start: true,
             horizontal_pos: 0.0, // Default: Left
-            vertical_pos: 100.0, // Default: Bottom -> Bottom-Left (Kiri Bawah)
+            vertical_pos: 100.0, // Default: Bottom -> Bottom-Left
+            hud_scale: 0.90,
             background_opacity: 0.0,
             cursor_hover_prompt: true,
-            width: 310.0,
-            height: 690.0,
-            hold_ring_duration_ms: 500,
+            hover_horizontal_pos: 100.0, // Default: Right
+            hover_vertical_pos: 100.0,   // Default: Bottom -> Bottom-Right
+            hover_scale: 0.80,
+            hover_background_opacity: 0.0,
+            width: 280.0,
+            height: 580.0,
+            hold_ring_duration_ms: 1500,
         }
     }
 }

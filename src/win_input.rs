@@ -1,7 +1,9 @@
 use crate::config::MouseButtonKind;
 
 #[cfg(windows)]
-use windows::Win32::Foundation::RECT;
+use windows::core::PCWSTR;
+#[cfg(windows)]
+use windows::Win32::Foundation::{COLORREF, RECT};
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
@@ -15,9 +17,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorInfo, LoadCursorW, SystemParametersInfoW, CURSORINFO, IDC_HAND, SPI_GETWORKAREA,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    FindWindowW, GetCursorInfo, GetWindowLongPtrW, GetWindowRect, LoadCursorW, MessageBoxW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    CURSORINFO, GWL_EXSTYLE, HWND_TOPMOST, IDC_HAND, LWA_COLORKEY, MB_ICONWARNING, MB_OK,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
+
+/// Near-black chroma-key color `RGB(2, 1, 2)` punched out transparently by Win32 `LWA_COLORKEY`.
+pub const OVERLAY_CHROMA_KEY_F32: [f32; 4] = [2.0 / 255.0, 1.0 / 255.0, 2.0 / 255.0, 1.0];
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CursorHoverInfo {
@@ -69,6 +78,168 @@ pub fn get_work_area() -> [i32; 4] {
         }
     }
     [0, 0, 1920, 1040]
+}
+
+/// Applies Win32 `WS_EX_LAYERED` + `LWA_COLORKEY` (`RGB(2, 1, 2)`), `WS_EX_TRANSPARENT` click-through,
+/// `HWND_TOPMOST` Z-order, and reliable `SW_HIDE` / `SW_SHOWNOACTIVATE` visibility to an overlay window.
+pub fn sync_overlay_window_win32(title: &str, visible: bool, mouse_passthrough: bool) {
+    #[cfg(windows)]
+    unsafe {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())) else {
+            return;
+        };
+        if hwnd.is_invalid() {
+            return;
+        }
+
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let base_flags = (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0) as isize;
+        let lock_flags = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
+        let desired_ex = if mouse_passthrough {
+            cur_ex | base_flags | lock_flags
+        } else {
+            (cur_ex | base_flags) & !lock_flags
+        };
+        if desired_ex != cur_ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex);
+        }
+
+        // COLORREF is 0x00BBGGRR -> RGB(2, 1, 2) = 0x00020102
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0x00020102), 255, LWA_COLORKEY);
+
+        if visible {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        } else {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, visible, mouse_passthrough);
+    }
+}
+
+/// Applies Win32 `LWA_COLORKEY` to a window so rounded corners / chroma pixels become transparent.
+pub fn apply_window_colorkey_win32(title: &str) {
+    #[cfg(windows)]
+    unsafe {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())) else {
+            return;
+        };
+        if hwnd.is_invalid() {
+            return;
+        }
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let desired_ex = cur_ex | WS_EX_LAYERED.0 as isize;
+        if desired_ex != cur_ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex);
+        }
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0x00020102), 255, LWA_COLORKEY);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+    }
+}
+
+/// Returns a window's outer `[left, top, width, height]` in physical pixels.
+pub fn get_window_rect_px(title: &str) -> Option<[i32; 4]> {
+    #[cfg(windows)]
+    unsafe {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())).ok()?;
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect).ok()?;
+        Some([
+            rect.left,
+            rect.top,
+            (rect.right - rect.left).max(1),
+            (rect.bottom - rect.top).max(1),
+        ])
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        None
+    }
+}
+
+/// Moves a window by `(dx_px, dy_px)` physical pixels via Win32 `SetWindowPos`, returning new `(x, y)`.
+pub fn move_window_by_delta_win32(title: &str, dx_px: i32, dy_px: i32) -> Option<[i32; 2]> {
+    if dx_px == 0 && dy_px == 0 {
+        return get_window_rect_px(title).map(|r| [r[0], r[1]]);
+    }
+    #[cfg(windows)]
+    unsafe {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())).ok()?;
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect).ok()?;
+        let new_x = rect.left + dx_px;
+        let new_y = rect.top + dy_px;
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            new_x,
+            new_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        return Some([new_x, new_y]);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, dx_px, dy_px);
+        None
+    }
+}
+
+/// Checks if another Studio/Overlay window already exists; warns user to prevent double inputs.
+pub fn warn_if_already_running() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        for title in ["Xbox Mouse Controller Studio", "Xbox Controller HUD Overlay"] {
+            let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())) {
+                if !hwnd.is_invalid() {
+                    let msg: Vec<u16> = "Xbox Mouse Controller Studio is already running.\nClose the existing instance first to avoid double inputs."
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let cap: Vec<u16> = "Already Running"
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let _ = MessageBoxW(
+                        None,
+                        PCWSTR::from_raw(msg.as_ptr()),
+                        PCWSTR::from_raw(cap.as_ptr()),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

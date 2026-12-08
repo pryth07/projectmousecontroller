@@ -119,6 +119,7 @@ pub struct InputMapper {
     consumed_buttons: HashSet<XboxButton>,
     prev_pressed: HashSet<XboxButton>,
     press_started: HashMap<XboxButton, Instant>,
+    dpad_release_elapsed: HashMap<XboxButton, f32>,
     outputs: OutputRefCounts,
     cursor_accum_x: f32,
     cursor_accum_y: f32,
@@ -137,6 +138,7 @@ impl InputMapper {
             consumed_buttons: HashSet::new(),
             prev_pressed: HashSet::new(),
             press_started: HashMap::new(),
+            dpad_release_elapsed: HashMap::new(),
             outputs: OutputRefCounts::default(),
             cursor_accum_x: 0.0,
             cursor_accum_y: 0.0,
@@ -193,6 +195,7 @@ impl InputMapper {
 
         if let Ok(mut state) = overlay.write() {
             state.effective_cursor_speed = self.settings.cursor.default_speed;
+            state.hover_prompt_enabled = self.settings.overlay.cursor_hover_prompt;
             state.hover_link_buttons = hover_buttons;
 
             for btn in XboxButton::ALL {
@@ -238,6 +241,7 @@ impl InputMapper {
             self.press_started.clear();
             self.prev_pressed.clear();
             self.consumed_buttons.clear();
+            self.dpad_release_elapsed.clear();
             if let Ok(mut state) = overlay.write() {
                 if state.controller_connected {
                     state.controller_connected = false;
@@ -256,8 +260,28 @@ impl InputMapper {
             return;
         }
 
+        // Debounce mechanical D-Pad bounce (25ms release grace) so a single press never double-fires arrows.
+        let mut effective_pressed = snapshot.pressed.clone();
+        for dpad_btn in [
+            XboxButton::DPadUp,
+            XboxButton::DPadDown,
+            XboxButton::DPadLeft,
+            XboxButton::DPadRight,
+        ] {
+            if snapshot.pressed.contains(&dpad_btn) {
+                self.dpad_release_elapsed.insert(dpad_btn, 0.0);
+            } else if let Some(elapsed) = self.dpad_release_elapsed.get_mut(&dpad_btn) {
+                *elapsed += dt.max(0.0);
+                if *elapsed < 0.025 {
+                    effective_pressed.insert(dpad_btn);
+                } else {
+                    self.dpad_release_elapsed.remove(&dpad_btn);
+                }
+            }
+        }
+
         for btn in XboxButton::ALL {
-            if snapshot.pressed.contains(&btn) {
+            if effective_pressed.contains(&btn) {
                 self.press_started.entry(btn).or_insert(now);
             } else {
                 self.press_started.remove(&btn);
@@ -273,7 +297,7 @@ impl InputMapper {
             if binding.buttons.len() <= 1 {
                 continue;
             }
-            let all_pressed = binding.buttons.iter().all(|b| snapshot.pressed.contains(b));
+            let all_pressed = binding.buttons.iter().all(|b| effective_pressed.contains(b));
             let any_claim_conflict = binding.buttons.iter().any(|b| claim_used.contains(b));
             if all_pressed && !any_claim_conflict {
                 for &b in &binding.buttons {
@@ -284,14 +308,14 @@ impl InputMapper {
             }
         }
 
-        let prefix_suppressed = self.compute_chord_prefix_suppressed(&snapshot.pressed, &claim_used);
+        let prefix_suppressed = self.compute_chord_prefix_suppressed(&effective_pressed, &claim_used);
 
         for (idx, binding) in self.bindings.iter().enumerate() {
             if binding.buttons.len() != 1 {
                 continue;
             }
             let btn = binding.buttons[0];
-            if snapshot.pressed.contains(&btn)
+            if effective_pressed.contains(&btn)
                 && !claim_used.contains(&btn)
                 && !self.consumed_buttons.contains(&btn)
                 && !prefix_suppressed.contains(&btn)
@@ -328,7 +352,7 @@ impl InputMapper {
             }
         }
 
-        let (speed_mode, speed_mult) = self.compute_speed_modifier(&snapshot.pressed);
+        let (speed_mode, speed_mult) = self.compute_speed_modifier(&effective_pressed);
         let effective_speed = self.settings.cursor.default_speed * speed_mult;
 
         self.apply_stick_mouse_and_scroll(snapshot, effective_speed, dt);
@@ -351,7 +375,7 @@ impl InputMapper {
             let default_hold_ms = self.settings.overlay.hold_ring_duration_ms.max(100) as f32;
 
             for btn in XboxButton::ALL {
-                let is_pressed = snapshot.pressed.contains(&btn);
+                let is_pressed = effective_pressed.contains(&btn);
                 let analog = match btn {
                     XboxButton::LT => snapshot.lt,
                     XboxButton::RT => snapshot.rt,
@@ -397,7 +421,7 @@ impl InputMapper {
             }
 
             for combo in &mut state.combos {
-                let active = combo.buttons.iter().all(|b| snapshot.pressed.contains(b));
+                let active = combo.buttons.iter().all(|b| effective_pressed.contains(b));
                 combo.is_active = active;
                 combo.hold_progress = if active && combo.show_hold_ring { 1.0 } else { 0.0 };
             }
@@ -405,7 +429,7 @@ impl InputMapper {
             state.bump_revision();
         }
 
-        self.prev_pressed = snapshot.pressed.clone();
+        self.prev_pressed = effective_pressed;
     }
 
     fn compute_chord_prefix_suppressed(
@@ -772,5 +796,28 @@ mod tests {
         assert!(settings.bindings["X"].should_show_hold_ring());
         assert!(!settings.bindings["A"].should_show_hold_ring());
         assert!(!settings.bindings["LB"].should_show_hold_ring());
+    }
+
+    #[test]
+    fn dpad_debounces_brief_release_bounce() {
+        let mut mapper = InputMapper::new(AppSettings::default(), false);
+        let overlay = OverlayState::new_shared();
+
+        let mut snap = ControllerSnapshot {
+            connected: true,
+            ..Default::default()
+        };
+        snap.pressed.insert(XboxButton::DPadDown);
+        mapper.update(&snap, 0.004, &overlay);
+        assert!(mapper.active_bindings.contains_key("DPadDown"));
+
+        // Brief 8ms release bounce should NOT deactivate DPadDown
+        snap.pressed.remove(&XboxButton::DPadDown);
+        mapper.update(&snap, 0.008, &overlay);
+        assert!(mapper.active_bindings.contains_key("DPadDown"));
+
+        // After >25ms total unpressed, DPadDown deactivates cleanly
+        mapper.update(&snap, 0.020, &overlay);
+        assert!(!mapper.active_bindings.contains_key("DPadDown"));
     }
 }

@@ -20,6 +20,9 @@ use overlay_app::OverlayApp;
 use overlay_state::{OverlayState, SharedOverlayState, SpeedMode, XboxButton};
 
 fn main() {
+    if win_input::warn_if_already_running() {
+        return;
+    }
     let args: Vec<String> = std::env::args().collect();
     let initial_force_demo = args.iter().any(|a| a == "--demo" || a == "-d");
     let overlay_only = args.iter().any(|a| a == "--overlay-only");
@@ -86,7 +89,10 @@ fn main() {
         if let Err(err) = eframe::run_native(
             "XboxMouseOverlay",
             options,
-            Box::new(move |_cc| Ok(Box::new(OverlayApp::new(state_clone, overlay_cfg)))),
+            Box::new(move |cc| {
+                button_renderer::configure_gta6_fonts(&cc.egui_ctx);
+                Ok(Box::new(OverlayApp::new(state_clone, overlay_cfg)))
+            }),
         ) {
             eprintln!("Failed to launch overlay window: {}", err);
         }
@@ -102,7 +108,8 @@ fn main() {
         if let Err(err) = eframe::run_native(
             "XboxMouseControllerStudio",
             options,
-            Box::new(move |_cc| {
+            Box::new(move |cc| {
+                button_renderer::configure_gta6_fonts(&cc.egui_ctx);
                 Ok(Box::new(MainApp::new(
                     app_settings,
                     shared_cfg,
