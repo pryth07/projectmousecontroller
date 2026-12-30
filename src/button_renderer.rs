@@ -3,18 +3,16 @@ use std::sync::{Arc, OnceLock};
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId,
-    Galley, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextFormat, Ui, Vec2,
+    Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
+    Galley, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextFormat, Vec2,
 };
 
-use crate::overlay_state::{DPadState, XboxButton};
+use crate::overlay_state::XboxButton;
 
 /// Core GTA 6 Action Prompt & Vice Plum palette (3 core + 1 accent).
 pub const COLOR_BASE_WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 pub const COLOR_DETAIL_DARK: Color32 = Color32::from_rgb(0x2A, 0x1A, 0x2C);
-pub const COLOR_PLUM_DEEP: Color32 = Color32::from_rgb(0x18, 0x0E, 0x1A);
 pub const COLOR_PLUM_SURFACE: Color32 = Color32::from_rgb(0x23, 0x15, 0x26);
-pub const COLOR_PLUM_ELEVATED: Color32 = Color32::from_rgb(0x2F, 0x1D, 0x33);
 pub const COLOR_PLUM_BORDER: Color32 = Color32::from_rgb(0x4D, 0x33, 0x52);
 pub const COLOR_TEXT_WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0xC7, 0xB8, 0xCC);
@@ -33,7 +31,7 @@ pub fn condensed_font_id(size: f32) -> FontId {
     FontId::new(size, condensed_font_family())
 }
 
-fn active_condensed_font_id(painter: &Painter, size: f32) -> FontId {
+pub fn active_condensed_font_id(painter: &Painter, size: f32) -> FontId {
     let has_condensed = painter.ctx().fonts(|f| f.families().contains(&condensed_font_family()));
     if has_condensed {
         condensed_font_id(size)
@@ -247,118 +245,11 @@ pub fn draw_gta6_circular_hold_ring(
     }
 }
 
-/// Draws a clockwise perimeter loading-progress track around rectangular bumpers/triggers.
-pub fn draw_rect_hold_ring(
-    painter: &Painter,
-    rect: Rect,
-    corner_radius: CornerRadius,
-    progress: f32,
-    _spin_angle_rad: f32,
-    global_alpha: f32,
-) {
-    let progress = progress.clamp(0.0, 1.0);
-    if global_alpha <= 0.01 || progress <= 0.005 {
-        return;
-    }
-
-    let expanded = rect.expand(3.5);
-    let track = with_alpha(Color32::from_rgba_unmultiplied(255, 255, 255, 70), global_alpha);
-    let white = with_alpha(COLOR_BASE_WHITE, global_alpha);
-
-    let cr = CornerRadius {
-        nw: corner_radius.nw.saturating_add(4),
-        ne: corner_radius.ne.saturating_add(4),
-        sw: corner_radius.sw.saturating_add(3),
-        se: corner_radius.se.saturating_add(3),
-    };
-    painter.rect_stroke(expanded, cr, Stroke::new(2.0_f32, track), StrokeKind::Middle);
-
-    let r = (cr.nw as f32).min(expanded.width() * 0.5).min(expanded.height() * 0.5);
-    let w = expanded.width();
-    let h = expanded.height();
-    let straight_h = (w - 2.0 * r).max(0.0);
-    let straight_v = (h - 2.0 * r).max(0.0);
-    let arc_len = FRAC_PI_2 * r;
-    let total_len = 2.0 * straight_h + 2.0 * straight_v + 4.0 * arc_len;
-    if total_len <= 1.0 {
-        return;
-    }
-
-    let sweep_len = total_len * progress;
-    let steps = ((progress * 56.0).ceil() as usize).max(6);
-    let mut points = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let d = sweep_len * (i as f32 / steps as f32);
-        points.push(sample_rounded_rect_perimeter(expanded, r, d, straight_h, straight_v, arc_len));
-    }
-
-    painter.add(Shape::line(points, Stroke::new(2.4_f32, white)));
-}
-
-fn sample_rounded_rect_perimeter(
-    rect: Rect,
-    r: f32,
-    mut d: f32,
-    straight_h: f32,
-    straight_v: f32,
-    arc_len: f32,
-) -> Pos2 {
-    let half_top = straight_h * 0.5;
-    if d <= half_top {
-        return Pos2::new(rect.center().x + d, rect.top());
-    }
-    d -= half_top;
-
-    if d <= arc_len && r > 0.0 {
-        let a = -FRAC_PI_2 + (d / arc_len) * FRAC_PI_2;
-        let c = Pos2::new(rect.right() - r, rect.top() + r);
-        return Pos2::new(c.x + r * a.cos(), c.y + r * a.sin());
-    }
-    d -= arc_len;
-
-    if d <= straight_v {
-        return Pos2::new(rect.right(), rect.top() + r + d);
-    }
-    d -= straight_v;
-
-    if d <= arc_len && r > 0.0 {
-        let a = (d / arc_len) * FRAC_PI_2;
-        let c = Pos2::new(rect.right() - r, rect.bottom() - r);
-        return Pos2::new(c.x + r * a.cos(), c.y + r * a.sin());
-    }
-    d -= arc_len;
-
-    if d <= straight_h {
-        return Pos2::new(rect.right() - r - d, rect.bottom());
-    }
-    d -= straight_h;
-
-    if d <= arc_len && r > 0.0 {
-        let a = FRAC_PI_2 + (d / arc_len) * FRAC_PI_2;
-        let c = Pos2::new(rect.left() + r, rect.bottom() - r);
-        return Pos2::new(c.x + r * a.cos(), c.y + r * a.sin());
-    }
-    d -= arc_len;
-
-    if d <= straight_v {
-        return Pos2::new(rect.left(), rect.bottom() - r - d);
-    }
-    d -= straight_v;
-
-    if d <= arc_len && r > 0.0 {
-        let a = std::f32::consts::PI + (d / arc_len) * FRAC_PI_2;
-        let c = Pos2::new(rect.left() + r, rect.top() + r);
-        return Pos2::new(c.x + r * a.cos(), c.y + r * a.sin());
-    }
-    d -= arc_len;
-
-    Pos2::new((rect.left() + r + d).min(rect.center().x), rect.top())
-}
-
 /// Visual parameters for rendering a single GTA 6 flat rounded monochrome button icon.
 #[derive(Debug, Clone, Copy)]
 pub struct ButtonDrawParams {
     pub press_anim: f32,
+    pub fill: Color32,
     pub analog_value: f32,
     pub hold_progress: f32,
     pub show_hold_ring: bool,
@@ -372,6 +263,7 @@ impl Default for ButtonDrawParams {
     fn default() -> Self {
         Self {
             press_anim: 0.0,
+            fill: COLOR_BASE_WHITE,
             analog_value: 0.0,
             hold_progress: 0.0,
             show_hold_ring: false,
@@ -383,55 +275,34 @@ impl Default for ButtonDrawParams {
     }
 }
 
-/// Renders an Xbox button badge in GTA 6 flat monochrome vector style (`24px-28px`):
-/// solid `#FFFFFF` shape with rounded corners and thin `#2A1A2C` internal detail lines
-/// (or inverted `#2A1A2C` fill with `#FFFFFF` lines when hovered).
+/// Shared by mapping rows, the live HUD, hover prompts and combo badges.
 pub fn draw_xbox_button(
     painter: &Painter,
     button: XboxButton,
-    slot_rect: Rect,
+    slot: Rect,
     params: &ButtonDrawParams,
 ) {
+    use XboxButton::*;
     if params.global_alpha <= 0.01 {
         return;
     }
-
-    let press = params.press_anim.clamp(0.0, 1.0);
-    let scale = 1.0 - 0.08 * press;
-    let center = slot_rect.center();
-
-    let (base_fill, detail_ink) = if params.inverted {
+    let center = slot.center();
+    let dim = slot.width().min(slot.height());
+    let unit = dim / 26.0;
+    let scale = 1.0 - 0.08 * params.press_anim.clamp(0.0, 1.0);
+    let (base_fill, detail) = if params.inverted {
         (COLOR_DETAIL_DARK, COLOR_BASE_WHITE)
     } else {
-        (COLOR_BASE_WHITE, COLOR_DETAIL_DARK)
+        (params.fill, COLOR_DETAIL_DARK)
     };
-
     let fill = with_alpha(base_fill, params.global_alpha);
-    let symbol_color = with_alpha(detail_ink, params.global_alpha);
-    let rim_stroke = Stroke::new(1.2_f32, symbol_color);
-    let should_draw_hold_ring = params.show_hold_ring && params.hold_progress > 0.005;
-
-    let icon_dim = slot_rect.width().min(slot_rect.height()).clamp(14.0, 38.0);
-    let unit = icon_dim / 26.0;
+    let symbol_color = with_alpha(detail, params.global_alpha);
+    let rim_stroke = Stroke::new((1.2 * unit).max(0.8), symbol_color);
+    let r = dim * 0.45 * scale;
+    draw_badge_rings(painter, center, unit, params);
 
     match button {
         XboxButton::A | XboxButton::B | XboxButton::X | XboxButton::Y => {
-            let base_r = icon_dim * 0.45;
-            let r = base_r * scale;
-
-            if should_draw_hold_ring {
-                draw_gta6_circular_hold_ring(
-                    painter,
-                    center,
-                    base_r + 3.8 * unit,
-                    params.hold_progress,
-                    params.spin_angle_rad,
-                    params.global_alpha,
-                );
-            } else if params.active_double_ring {
-                draw_circular_double_ring(painter, center, base_r, params.global_alpha);
-            }
-
             painter.circle_filled(center, r, fill);
             painter.circle_stroke(center, r, rim_stroke);
 
@@ -451,149 +322,7 @@ pub fn draw_xbox_button(
             );
         }
 
-        XboxButton::LS | XboxButton::RS => {
-            let base_r = icon_dim * 0.45;
-            let r = base_r * scale;
-
-            if should_draw_hold_ring {
-                draw_gta6_circular_hold_ring(
-                    painter,
-                    center,
-                    base_r + 3.8 * unit,
-                    params.hold_progress,
-                    params.spin_angle_rad,
-                    params.global_alpha,
-                );
-            } else if params.active_double_ring {
-                draw_circular_double_ring(painter, center, base_r, params.global_alpha);
-            }
-
-            painter.circle_filled(center, r, fill);
-            painter.circle_stroke(center, r, rim_stroke);
-            // Thin inner ring echo like L3/R3 stick cap detail
-            painter.circle_stroke(
-                center,
-                r * 0.78,
-                Stroke::new(1.0_f32, with_alpha(detail_ink, params.global_alpha * 0.35)),
-            );
-
-            let label = if button == XboxButton::LS { "LS" } else { "RS" };
-            painter.text(
-                center + Vec2::new(0.0, 0.4 * unit),
-                Align2::CENTER_CENTER,
-                label,
-                active_condensed_font_id(painter, 11.5 * unit * scale),
-                symbol_color,
-            );
-        }
-
-        XboxButton::LT | XboxButton::RT => {
-            let base_size = Vec2::new(24.0 * unit, 21.0 * unit);
-            let scaled_size = base_size * scale;
-            let rect = Rect::from_center_size(center, scaled_size);
-            let cr = CornerRadius {
-                nw: (7.5 * unit * scale).round() as u8,
-                ne: (7.5 * unit * scale).round() as u8,
-                sw: (3.0 * unit * scale).round() as u8,
-                se: (3.0 * unit * scale).round() as u8,
-            };
-
-            if should_draw_hold_ring {
-                draw_rect_hold_ring(
-                    painter,
-                    Rect::from_center_size(center, base_size),
-                    CornerRadius { nw: 8, ne: 8, sw: 3, se: 3 },
-                    params.hold_progress,
-                    params.spin_angle_rad,
-                    params.global_alpha,
-                );
-            } else if params.active_double_ring {
-                draw_rect_double_ring(
-                    painter,
-                    Rect::from_center_size(center, base_size),
-                    CornerRadius { nw: 8, ne: 8, sw: 3, se: 3 },
-                    params.global_alpha,
-                );
-            }
-
-            painter.rect(rect, cr, fill, rim_stroke, StrokeKind::Middle);
-
-            if params.analog_value > 0.02 {
-                let bar_w = (rect.width() - 6.0 * unit) * params.analog_value.clamp(0.0, 1.0);
-                let bar_rect = Rect::from_min_size(
-                    Pos2::new(rect.left() + 3.0 * unit, rect.bottom() - 3.4 * unit),
-                    Vec2::new(bar_w.max(2.0), 1.8 * unit),
-                );
-                painter.rect_filled(bar_rect, CornerRadius::same(1), symbol_color);
-            }
-
-            let label = if button == XboxButton::LT { "LT" } else { "RT" };
-            painter.text(
-                center + Vec2::new(0.0, -0.3 * unit),
-                Align2::CENTER_CENTER,
-                label,
-                active_condensed_font_id(painter, 11.5 * unit * scale),
-                symbol_color,
-            );
-        }
-
-        XboxButton::LB | XboxButton::RB => {
-            let base_size = Vec2::new(26.5 * unit, 17.5 * unit);
-            let scaled_size = base_size * scale;
-            let rect = Rect::from_center_size(center, scaled_size);
-            let cr = CornerRadius {
-                nw: (6.0 * unit * scale).round() as u8,
-                ne: (6.0 * unit * scale).round() as u8,
-                sw: (3.0 * unit * scale).round() as u8,
-                se: (3.0 * unit * scale).round() as u8,
-            };
-
-            if should_draw_hold_ring {
-                draw_rect_hold_ring(
-                    painter,
-                    Rect::from_center_size(center, base_size),
-                    CornerRadius { nw: 6, ne: 6, sw: 3, se: 3 },
-                    params.hold_progress,
-                    params.spin_angle_rad,
-                    params.global_alpha,
-                );
-            } else if params.active_double_ring {
-                draw_rect_double_ring(
-                    painter,
-                    Rect::from_center_size(center, base_size),
-                    CornerRadius { nw: 6, ne: 6, sw: 3, se: 3 },
-                    params.global_alpha,
-                );
-            }
-
-            painter.rect(rect, cr, fill, rim_stroke, StrokeKind::Middle);
-            let label = if button == XboxButton::LB { "LB" } else { "RB" };
-            painter.text(
-                center + Vec2::new(0.0, 0.3 * unit),
-                Align2::CENTER_CENTER,
-                label,
-                active_condensed_font_id(painter, 11.5 * unit * scale),
-                symbol_color,
-            );
-        }
-
         XboxButton::Start => {
-            let base_r = icon_dim * 0.44;
-            let r = base_r * scale;
-
-            if should_draw_hold_ring {
-                draw_gta6_circular_hold_ring(
-                    painter,
-                    center,
-                    base_r + 3.8 * unit,
-                    params.hold_progress,
-                    params.spin_angle_rad,
-                    params.global_alpha,
-                );
-            } else if params.active_double_ring {
-                draw_circular_double_ring(painter, center, base_r, params.global_alpha);
-            }
-
             painter.circle_filled(center, r, fill);
             painter.circle_stroke(center, r, rim_stroke);
 
@@ -611,22 +340,6 @@ pub fn draw_xbox_button(
         }
 
         XboxButton::Select => {
-            let base_r = icon_dim * 0.44;
-            let r = base_r * scale;
-
-            if should_draw_hold_ring {
-                draw_gta6_circular_hold_ring(
-                    painter,
-                    center,
-                    base_r + 3.8 * unit,
-                    params.hold_progress,
-                    params.spin_angle_rad,
-                    params.global_alpha,
-                );
-            } else if params.active_double_ring {
-                draw_circular_double_ring(painter, center, base_r, params.global_alpha);
-            }
-
             painter.circle_filled(center, r, fill);
             painter.circle_stroke(center, r, rim_stroke);
 
@@ -645,313 +358,117 @@ pub fn draw_xbox_button(
             painter.rect(front_rect, CornerRadius::same(1), fill, icon_stroke, StrokeKind::Middle);
         }
 
-        XboxButton::DPadUp
-        | XboxButton::DPadDown
-        | XboxButton::DPadLeft
-        | XboxButton::DPadRight => {
-            let active_dir = match button {
-                XboxButton::DPadUp => 0,
-                XboxButton::DPadDown => 1,
-                XboxButton::DPadLeft => 2,
-                XboxButton::DPadRight => 3,
-                _ => 0,
-            };
-            draw_dpad_single_direction_icon(
-                painter,
-                slot_rect,
-                active_dir,
-                params,
-            );
+        DPadUp | DPadDown | DPadLeft | DPadRight => {
+            draw_dpad_arms(painter, center, unit * scale, params, |arm| arm == button);
+        }
+        LS | RS | LT | RT | LB | RB => {
+            draw_shoulder_or_stick(painter, button, center, unit * scale, fill, symbol_color, params);
         }
     }
 }
 
-/// Renders a GTA-6 style directional D-Pad prompt icon where only the target direction arm
-/// (`0=Up, 1=Down, 2=Left, 3=Right`) is filled solid white (matching GTA 6 D-Pad prompts).
-fn draw_dpad_single_direction_icon(
+fn draw_badge_rings(painter: &Painter, center: Pos2, unit: f32, params: &ButtonDrawParams) {
+    if params.show_hold_ring && params.hold_progress > 0.005 {
+        draw_gta6_circular_hold_ring(painter, center, 15.5 * unit, params.hold_progress,
+            params.spin_angle_rad, params.global_alpha);
+    } else if params.active_double_ring {
+        draw_circular_double_ring(painter, center, 11.5 * unit, params.global_alpha);
+    }
+}
+
+fn draw_shoulder_or_stick(
     painter: &Painter,
-    slot_rect: Rect,
-    dir_idx: usize,
+    button: XboxButton,
+    center: Pos2,
+    scale: f32,
+    fill: Color32,
+    ink: Color32,
     params: &ButtonDrawParams,
 ) {
-    let center = slot_rect.center();
-    let press = params.press_anim.clamp(0.0, 1.0);
-    let scale = 1.0 - 0.08 * press;
-    let base_r = slot_rect.width().min(slot_rect.height()).clamp(14.0, 38.0) * 0.44;
-    let r = base_r * scale;
-    let w = r * 0.36;
-
-    let should_draw_hold_ring = params.show_hold_ring && params.hold_progress > 0.005;
-    if should_draw_hold_ring {
-        draw_gta6_circular_hold_ring(
-            painter,
-            center,
-            base_r + 4.4,
-            params.hold_progress,
-            params.spin_angle_rad,
-            params.global_alpha,
-        );
-    } else if params.active_double_ring {
-        draw_circular_double_ring(painter, center, base_r, params.global_alpha);
-    }
-
-    let (base_fill, detail_ink) = if params.inverted {
-        (COLOR_DETAIL_DARK, COLOR_BASE_WHITE)
-    } else {
-        (COLOR_BASE_WHITE, COLOR_DETAIL_DARK)
+    use XboxButton::*;
+    let p = |x, y| center + Vec2::new(x, y) * scale;
+    let rim = Stroke::new((1.5 * scale).max(0.8), ink);
+    let (label, y, size) = match button {
+        LS | RS => {
+            painter.add(Shape::convex_polygon(
+                vec![p(-3.0, -12.0), p(3.0, -12.0), p(0.0, -8.0)], fill, rim,
+            ));
+            painter.rect(Rect::from_two_pos(p(-7.0, -5.0), p(7.0, 11.0)),
+                CornerRadius::same(2), fill, rim, StrokeKind::Middle);
+            painter.rect(Rect::from_two_pos(p(-11.5, -7.0), p(11.5, -2.0)),
+                CornerRadius::same(2), fill, rim, StrokeKind::Middle);
+            painter.rect_filled(Rect::from_two_pos(p(-6.2, -4.0), p(6.2, 0.0)), 0, fill);
+            (if button == LS { "L" } else { "R" }, 2.5, 15.0)
+        }
+        LT | RT => {
+            let mut corners = CornerRadius::same((2.0 * scale).round() as u8);
+            let curve = (10.0 * scale).round() as u8;
+            if button == LT {
+                corners.se = curve;
+            } else {
+                corners.sw = curve;
+            }
+            painter.rect(Rect::from_two_pos(p(-11.0, -11.5), p(11.0, 11.5)),
+                corners, fill, rim, StrokeKind::Middle);
+            if params.analog_value > 0.02 {
+                let end = -6.0 + 12.0 * params.analog_value.clamp(0.0, 1.0);
+                painter.line_segment([p(-6.0, 8.5), p(end, 8.5)], Stroke::new(1.5 * scale, ink));
+            }
+            (button.short_name(), -0.5, 15.0)
+        }
+        LB | RB => {
+            let sign = if button == LB { 1.0 } else { -1.0 };
+            let points = [(-12.0, 7.0), (-11.0, -2.0), (-9.0, -4.5), (-3.0, -6.5),
+                (7.0, -7.0), (10.0, -6.0), (12.0, -3.0), (11.0, 7.0)];
+            painter.add(Shape::convex_polygon(
+                points.map(|(x, y)| p(sign * x, y)).to_vec(), fill, rim,
+            ));
+            (button.short_name(), 0.0, 13.5)
+        }
+        _ => return,
     };
-
-    let fill_col = with_alpha(base_fill, params.global_alpha);
-    let detail_col = with_alpha(detail_ink, params.global_alpha);
-
-    let horiz = Rect::from_center_size(center, Vec2::new(r * 2.0, w * 2.0));
-    let vert = Rect::from_center_size(center, Vec2::new(w * 2.0, r * 2.0));
-    painter.rect_filled(horiz, CornerRadius::same(3), fill_col);
-    painter.rect_filled(vert, CornerRadius::same(3), fill_col);
-
-    let arm_rects = [
-        Rect::from_min_max(Pos2::new(center.x - w, center.y - r), Pos2::new(center.x + w, center.y - w)),
-        Rect::from_min_max(Pos2::new(center.x - w, center.y + w), Pos2::new(center.x + w, center.y + r)),
-        Rect::from_min_max(Pos2::new(center.x - r, center.y - w), Pos2::new(center.x - w, center.y + w)),
-        Rect::from_min_max(Pos2::new(center.x + w, center.y - w), Pos2::new(center.x + r, center.y + w)),
-    ];
-    // Crisp dark directional indicator inside the target arm so it matches the left-bottom HUD white `+` icon
-    let ac = arm_rects[dir_idx].center();
-    let s = (w * 0.62).max(2.0);
-    let arrow_pts = match dir_idx {
-        0 => vec![
-            Pos2::new(ac.x, ac.y - s * 0.7),
-            Pos2::new(ac.x + s * 0.85, ac.y + s * 0.55),
-            Pos2::new(ac.x - s * 0.85, ac.y + s * 0.55),
-        ],
-        1 => vec![
-            Pos2::new(ac.x, ac.y + s * 0.7),
-            Pos2::new(ac.x + s * 0.85, ac.y - s * 0.55),
-            Pos2::new(ac.x - s * 0.85, ac.y - s * 0.55),
-        ],
-        2 => vec![
-            Pos2::new(ac.x - s * 0.7, ac.y),
-            Pos2::new(ac.x + s * 0.55, ac.y - s * 0.85),
-            Pos2::new(ac.x + s * 0.55, ac.y + s * 0.85),
-        ],
-        _ => vec![
-            Pos2::new(ac.x + s * 0.7, ac.y),
-            Pos2::new(ac.x - s * 0.55, ac.y - s * 0.85),
-            Pos2::new(ac.x - s * 0.55, ac.y + s * 0.85),
-        ],
-    };
-    painter.add(Shape::convex_polygon(arrow_pts, detail_col, Stroke::NONE));
-
-    let contour = vec![
-        Pos2::new(center.x - w, center.y - r),
-        Pos2::new(center.x + w, center.y - r),
-        Pos2::new(center.x + w, center.y - w),
-        Pos2::new(center.x + r, center.y - w),
-        Pos2::new(center.x + r, center.y + w),
-        Pos2::new(center.x + w, center.y + w),
-        Pos2::new(center.x + w, center.y + r),
-        Pos2::new(center.x - w, center.y + r),
-        Pos2::new(center.x - w, center.y + w),
-        Pos2::new(center.x - r, center.y + w),
-        Pos2::new(center.x - r, center.y - w),
-        Pos2::new(center.x - w, center.y - w),
-    ];
-    painter.add(Shape::closed_line(contour, Stroke::new(1.3_f32, detail_col)));
+    painter.text(p(0.0, y), Align2::CENTER_CENTER, label,
+        active_condensed_font_id(painter, size * scale), ink);
 }
 
-/// Renders the 4-way `+` D-Pad cluster in flat rounded monochrome vector style.
-#[allow(clippy::too_many_arguments)]
+fn draw_dpad_arms(
+    painter: &Painter,
+    center: Pos2,
+    scale: f32,
+    params: &ButtonDrawParams,
+    highlighted: impl Fn(XboxButton) -> bool,
+) {
+    use XboxButton::*;
+    let (fill, ink) = if params.inverted {
+        (COLOR_DETAIL_DARK, COLOR_BASE_WHITE)
+    } else {
+        (params.fill, COLOR_DETAIL_DARK)
+    };
+    let muted = with_alpha(Color32::from_gray(157), params.global_alpha);
+    let mut contour = Vec::with_capacity(12);
+    painter.rect_filled(Rect::from_center_size(center, Vec2::splat(8.0 * scale)), 0, muted);
+    for (arm, dir) in [(DPadUp, Vec2::UP), (DPadRight, Vec2::RIGHT),
+        (DPadDown, Vec2::DOWN), (DPadLeft, Vec2::LEFT)] {
+        let across = Vec2::new(-dir.y, dir.x) * (4.0 * scale);
+        let edge = center + dir * (12.0 * scale);
+        let root = center + dir * (4.0 * scale);
+        contour.extend([root - across, edge - across, edge + across]);
+        let color = if highlighted(arm) { with_alpha(fill, params.global_alpha) } else { muted };
+        painter.rect_filled(Rect::from_two_pos(root - across, edge + across), 0, color);
+    }
+    painter.add(Shape::closed_line(contour, Stroke::new(
+        (1.5 * scale).max(0.8), with_alpha(ink, params.global_alpha),
+    )));
+}
+
+/// The HUD combines all four directions in one slot, including diagonal presses.
 pub fn draw_dpad_cluster_styled(
     painter: &Painter,
-    slot_rect: Rect,
-    _dpad: &DPadState,
-    arm_press: [f32; 4],
-    hold_progress: f32,
-    show_hold_ring: bool,
-    spin_angle_rad: f32,
-    active_double_ring: bool,
-    inverted: bool,
-    global_alpha: f32,
+    slot: Rect,
+    params: &ButtonDrawParams,
+    highlighted: impl Fn(XboxButton) -> bool,
 ) {
-    if global_alpha <= 0.01 {
-        return;
-    }
-
-    let center = slot_rect.center();
-    let base_r = slot_rect.width().min(slot_rect.height()).clamp(14.0, 38.0) * 0.44;
-    let r = base_r;
-    let w = r * 0.36;
-
-    if show_hold_ring && hold_progress > 0.005 {
-        draw_gta6_circular_hold_ring(
-            painter,
-            center,
-            base_r + 4.4,
-            hold_progress,
-            spin_angle_rad,
-            global_alpha,
-        );
-    } else if active_double_ring {
-        draw_circular_double_ring(painter, center, base_r, global_alpha);
-    }
-
-    let (base_fill, detail_ink) = if inverted {
-        (COLOR_DETAIL_DARK, COLOR_BASE_WHITE)
-    } else {
-        (COLOR_BASE_WHITE, COLOR_DETAIL_DARK)
-    };
-
-    let fill_col = with_alpha(base_fill, global_alpha);
-    let detail_col = with_alpha(detail_ink, global_alpha);
-
-    let horiz = Rect::from_center_size(center, Vec2::new(r * 2.0, w * 2.0));
-    let vert = Rect::from_center_size(center, Vec2::new(w * 2.0, r * 2.0));
-    painter.rect_filled(horiz, CornerRadius::same(3), fill_col);
-    painter.rect_filled(vert, CornerRadius::same(3), fill_col);
-
-    let arm_rects = [
-        Rect::from_min_max(Pos2::new(center.x - w, center.y - r), Pos2::new(center.x + w, center.y - w)),
-        Rect::from_min_max(Pos2::new(center.x - w, center.y + w), Pos2::new(center.x + w, center.y + r)),
-        Rect::from_min_max(Pos2::new(center.x - r, center.y - w), Pos2::new(center.x - w, center.y + w)),
-        Rect::from_min_max(Pos2::new(center.x + w, center.y - w), Pos2::new(center.x + r, center.y + w)),
-    ];
-
-    for (idx, &p) in arm_press.iter().enumerate() {
-        if p > 0.05 {
-            let inner = arm_rects[idx].shrink(1.5);
-            painter.rect_filled(inner, CornerRadius::same(2), detail_col);
-        }
-    }
-
-    let contour = vec![
-        Pos2::new(center.x - w, center.y - r),
-        Pos2::new(center.x + w, center.y - r),
-        Pos2::new(center.x + w, center.y - w),
-        Pos2::new(center.x + r, center.y - w),
-        Pos2::new(center.x + r, center.y + w),
-        Pos2::new(center.x + w, center.y + w),
-        Pos2::new(center.x + w, center.y + r),
-        Pos2::new(center.x - w, center.y + r),
-        Pos2::new(center.x - w, center.y + w),
-        Pos2::new(center.x - r, center.y + w),
-        Pos2::new(center.x - r, center.y - w),
-        Pos2::new(center.x - w, center.y - w),
-    ];
-    painter.add(Shape::closed_line(contour, Stroke::new(1.3_f32, detail_col)));
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionPromptAlignment {
-    /// Text on the left (right-aligned toward badge), icon badge on the right.
-    LabelLeftIconRight,
-    /// Icon badge on the left, text on the right (left-aligned away from badge).
-    IconLeftLabelRight,
-}
-
-pub struct ActionPromptProps<'a> {
-    pub button: XboxButton,
-    pub label: &'a str,
-    pub alignment: ActionPromptAlignment,
-    pub is_selected: bool,
-    pub is_pressed: bool,
-    pub is_warned: bool,
-    pub hold_progress: f32,
-    pub show_hold_ring: bool,
-    pub spin_angle_rad: f32,
-    pub row_width: f32,
-}
-
-/// Interactive GTA 6 Action Prompt Button component:
-/// - Horizontal flex layout with `11px` gap between condensed uppercase `#FFFFFF` label (`0.03em` tracking, no shadow)
-///   and flat rounded `26px` monochrome `#FFFFFF` badge (`#2A1A2C` detail lines).
-/// - Default: borderless ghost style (no background box).
-/// - Hover: solid `#FFFFFF` background with `#2A1A2C` text & inverted icon + `PointingHand` cursor.
-/// - Active / Highlighted: transparent white double-ring outline around the icon (or spinning hold ring).
-pub fn draw_gta6_action_prompt_button(ui: &mut Ui, props: &ActionPromptProps<'_>) -> Response {
-    let row_h = 34.0;
-    let icon_size = 26.0;
-    let gap = 11.0;
-    let pad_x = 8.0;
-
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(props.row_width, row_h), Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let hovered = resp.hovered();
-    let focused = resp.has_focus();
-    let painter = ui.painter();
-
-    if hovered {
-        painter.rect_filled(rect, CornerRadius::same(6), COLOR_BASE_WHITE);
-    } else if focused {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(6),
-            Stroke::new(1.5_f32, with_alpha(COLOR_BASE_WHITE, 0.75)),
-            StrokeKind::Middle,
-        );
-    }
-
-    let text_color = if hovered {
-        COLOR_DETAIL_DARK
-    } else if props.is_warned {
-        COLOR_ACCENT_AMBER
-    } else {
-        COLOR_BASE_WHITE
-    };
-
-    let (icon_rect, text_pos, text_align) = match props.alignment {
-        ActionPromptAlignment::LabelLeftIconRight => {
-            let icon_x = rect.right() - pad_x - icon_size;
-            let ir = Rect::from_min_size(
-                Pos2::new(icon_x, rect.center().y - icon_size * 0.5),
-                Vec2::splat(icon_size),
-            );
-            let tp = Pos2::new(ir.left() - gap, rect.center().y);
-            (ir, tp, Align2::RIGHT_CENTER)
-        }
-        ActionPromptAlignment::IconLeftLabelRight => {
-            let icon_x = rect.left() + pad_x;
-            let ir = Rect::from_min_size(
-                Pos2::new(icon_x, rect.center().y - icon_size * 0.5),
-                Vec2::splat(icon_size),
-            );
-            let tp = Pos2::new(ir.right() + gap, rect.center().y);
-            (ir, tp, Align2::LEFT_CENTER)
-        }
-    };
-
-    let max_label_w = (props.row_width - pad_x * 2.0 - icon_size - gap).max(40.0);
-    let galley = layout_condensed_label(painter, props.label, 14.5, text_color, 1.0);
-    let clipped_painter = painter.with_clip_rect(match props.alignment {
-        ActionPromptAlignment::LabelLeftIconRight => Rect::from_min_size(
-            Pos2::new(text_pos.x - max_label_w, rect.top()),
-            Vec2::new(max_label_w, row_h),
-        ),
-        ActionPromptAlignment::IconLeftLabelRight => Rect::from_min_size(
-            Pos2::new(text_pos.x, rect.top()),
-            Vec2::new(max_label_w, row_h),
-        ),
-    });
-    let draw_pos = text_align.anchor_size(text_pos, galley.size()).min;
-    clipped_painter.galley(draw_pos, galley, text_color);
-
-    draw_xbox_button(
-        painter,
-        props.button,
-        icon_rect,
-        &ButtonDrawParams {
-            press_anim: if props.is_pressed { 1.0 } else { 0.0 },
-            analog_value: if props.is_pressed { 1.0 } else { 0.0 },
-            hold_progress: props.hold_progress,
-            show_hold_ring: props.show_hold_ring,
-            spin_angle_rad: props.spin_angle_rad,
-            active_double_ring: !hovered && (props.is_selected || props.is_pressed),
-            inverted: hovered,
-            global_alpha: 1.0,
-        },
-    );
-
-    resp
+    let unit = slot.width().min(slot.height()) / 26.0;
+    draw_badge_rings(painter, slot.center(), unit, params);
+    draw_dpad_arms(painter, slot.center(), unit, params, highlighted);
 }

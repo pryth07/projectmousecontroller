@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 /// Canonical Xbox controller button & directional identifiers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum XboxButton {
     A,
     B,
@@ -221,7 +221,13 @@ impl Default for HoverLinkButtons {
 pub struct OverlayState {
     /// Controls whether the main HUD overlay is shown (`true` = fade in, `false` = fade out).
     pub visible: bool,
+    pub shifted: bool,
+    pub wheel: Option<crate::radial::Wheel>,
+    pub last_input: std::time::Instant,
     /// True if a physical Xbox controller (or dummy simulation) is active.
+    pub power: crate::battery::Monitor,
+    pub battery: Option<String>,
+    pub keyboard: Option<crate::keyboard::Keyboard>,
     pub controller_connected: bool,
     /// True when running in dummy simulation mode instead of hardware XInput.
     pub is_simulation: bool,
@@ -279,6 +285,10 @@ impl Default for OverlayState {
 
         Self {
             visible: true,
+            shifted: false,
+            wheel: None,
+            last_input: std::time::Instant::now(),
+            keyboard: None, battery:None, power: Default::default(),
             controller_connected: false,
             is_simulation: false,
             speed_mode: SpeedMode::Normal,

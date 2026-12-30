@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
+    self, Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind,
     Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
 };
 
@@ -13,7 +13,42 @@ use crate::button_renderer::{
     COLOR_DETAIL_DARK, COLOR_PLUM_BORDER, COLOR_PLUM_SURFACE, COLOR_PRESSED_GRAY,
     COLOR_TEXT_MUTED, COLOR_TEXT_WHITE,
 };
-use crate::config::OverlaySettings;
+use crate::config::{HudMode, OverlaySettings};
+
+const DPAD: [XboxButton; 4] = [
+    XboxButton::DPadUp, XboxButton::DPadDown, XboxButton::DPadLeft, XboxButton::DPadRight,
+];
+
+fn show_button(state: &OverlayState, mode: HudMode, btn: XboxButton) -> bool {
+    match mode {
+        HudMode::Compact => state.button_state(btn).is_pressed,
+        HudMode::Adaptive => state.button_state(btn).action_label != "Unassigned",
+        _ => true,
+    }
+}
+
+fn visible_combos(state: &OverlayState, mode: HudMode)
+    -> impl Iterator<Item = &crate::overlay_state::ComboHudEntry>
+{
+    state.combos.iter().filter(move |combo| match mode {
+        HudMode::Compact => combo.is_active,
+        HudMode::Adaptive => combo.buttons.iter().any(|&b| state.button_state(b).is_pressed),
+        _ => true,
+    })
+}
+
+fn show_hud(state: &OverlayState, cfg: &OverlaySettings) -> bool {
+    if state.overlay_drag_unlocked {
+        return true;
+    }
+    state.visible && match cfg.hud_mode {
+        HudMode::AutoHide => state.last_input.elapsed().as_secs_f32() < cfg.idle_seconds.clamp(1.0, 30.0),
+        HudMode::OnDemand => state.button_state(cfg.demand_button).is_pressed,
+        HudMode::Compact => XboxButton::ALL.iter().any(|&btn| state.button_state(btn).is_pressed)
+            || state.combos.iter().any(|c| c.is_active),
+        _ => true,
+    }
+}
 use crate::controller::SharedSettings;
 use crate::overlay_state::{OverlayState, SharedOverlayState, XboxButton};
 use crate::win_input;
@@ -211,6 +246,26 @@ impl OverlayRenderer {
             .unwrap_or((false, 0.0))
     }
 
+    pub fn live_hud_size(settings: &OverlaySettings, state: &OverlayState) -> Vec2 {
+        let mode = settings.hud_mode;
+        if !matches!(mode, HudMode::Adaptive | HudMode::Compact) {
+            return Self::compute_hud_size(settings, state.combos.len());
+        }
+
+        let scale = settings.hud_scale.clamp(0.55, 1.50);
+        let rows = XboxButton::ALL.into_iter()
+            .filter(|btn| !DPAD.contains(btn) && show_button(state, mode, *btn))
+            .count();
+        let has_dpad = DPAD.into_iter().any(|btn| show_button(state, mode, btn));
+        let combos = visible_combos(state, mode).count();
+        // Top and bottom insets, header, then only the rows painted below it.
+        let height = 8.0 + 41.0 + 6.0 + rows as f32 * 28.0
+            + if has_dpad { 30.0 } else { 0.0 }
+            + if combos > 0 { 11.0 + combos as f32 * 24.0 } else { 0.0 }
+            + 8.0;
+        Vec2::new((260.0 * scale).round(), (height * scale).round())
+    }
+
     /// Computes scaled logical size of the Main HUD overlay from `hud_scale` & combo count.
     pub fn compute_hud_size(settings: &OverlaySettings, combo_count: usize) -> Vec2 {
         let s = settings.hud_scale.clamp(0.55, 1.50);
@@ -291,6 +346,90 @@ impl OverlayRenderer {
                 guard.overlay.hover_vertical_pos = vpct;
             }
         }
+    }
+
+    fn show_radial(&self, ctx: &egui::Context, colors: crate::main_app::Palette) {
+        crate::battery::notification(ctx,self.shared_state.clone(),colors);
+        let title = "Xbox Mouse Radial Menu";
+        let id = ViewportId::from_hash_of("radial_menu");
+        let percent = self.shared_state.read().ok()
+            .and_then(|s| s.wheel.as_ref().map(|w| w.size_percent));
+        // Create the viewport hidden, even if the bumpers are already held.
+        // Do not let the builder show it before the HWND is ready.
+        let requested = percent.is_some();
+        #[cfg(windows)]
+        if !requested { win_input::hide_radial_background(); }
+        let ready = win_input::prepare_radial_window(title);
+        let visible = requested && ready;
+        if requested && !visible {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        let ppp = ctx.pixels_per_point();
+        let [_, _, w, h] = win_input::pointer_work_area(cursor_screen_pos_px().unwrap_or([0, 0]));
+        let size = Vec2::splat(wheel_side(percent.unwrap_or(50.0), w.min(h) as f32 / ppp));
+        let placement = move |ppp: f32| {
+            let cursor = cursor_screen_pos_px().unwrap_or([0, 0]);
+            let area = win_input::pointer_work_area(cursor);
+            wheel_placement(cursor, area, size.x, ppp)
+        };
+        let builder = ViewportBuilder::default()
+            .with_title(title)
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_mouse_passthrough(true)
+            .with_has_shadow(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_visible(visible)
+            .with_position(placement(ppp).0)
+            .with_inner_size(size);
+        let shared = Arc::clone(&self.shared_state);
+        ctx.show_viewport_deferred(id, builder, move |vp, _| {
+            configure_gta6_fonts(vp);
+            let wheel = shared.read().ok().and_then(|s| s.wheel.clone());
+            let show = wheel.is_some() && win_input::prepare_radial_window(title);
+            let (started, changed) = vp.data_mut(|data| {
+                let key = egui::Id::new("radial_start");
+                let old = data.get_temp::<Instant>(key);
+                let visibility=key.with("visible");
+                let changed = data.get_temp::<bool>(visibility) != Some(show);
+                data.insert_temp(visibility,show);
+                let started = if show {
+                    let start = old.unwrap_or_else(Instant::now);
+                    data.insert_temp(key, start);
+                    Some(start)
+                } else {
+                    data.remove::<Instant>(key);
+                    None
+                };
+                (started, changed)
+            });
+            #[cfg(windows)]
+            if !show { win_input::hide_radial_background(); }
+            if changed {
+                vp.send_viewport_cmd(ViewportCommand::Visible(show));
+                win_input::sync_overlay_window_win32(title, show, true);
+
+            }
+            if let (Some(wheel), Some(start)) = (wheel, started) {
+                let (pos, anchor) = placement(vp.pixels_per_point());
+                vp.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+                let t = (start.elapsed().as_secs_f32() / 0.16).min(1.0);
+                let ease = 1.0 - (1.0 - t).powi(3);
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(vp, |ui| {
+                    let target = ui.max_rect().shrink(4.0);
+                    let center = anchor.lerp(target.center(), ease);
+                    let rect = Rect::from_center_size(center, target.size() * ease.max(0.05));
+                    let frame = crate::radial::paint(ui.painter(), rect, &wheel, colors, crate::radial::Layer::Foreground);
+                    #[cfg(windows)]
+                    win_input::show_radial_background(title, frame, vp.pixels_per_point());
+                });
+                vp.request_repaint_after(Duration::from_millis(16));
+            }
+        });
+        if visible { ctx.request_repaint_of(id); }
     }
 
     fn show_cursor_hover_viewport_deferred(
@@ -442,16 +581,13 @@ impl OverlayRenderer {
     }
 
     /// Launch/update both autonomous deferred viewports (Main HUD + Link Pop-up).
-    pub fn show_secondary_viewports(&mut self, ctx: &egui::Context, settings: &OverlaySettings) {
+    pub fn show_secondary_viewports(&mut self, ctx: &egui::Context, settings: &OverlaySettings, colors: crate::main_app::Palette) {
         let ppp = ctx.pixels_per_point();
-        let combo_count = self
-            .shared_state
-            .read()
-            .map(|s| s.combos.len())
-            .unwrap_or(0);
+        let hud_size = self.shared_state.read()
+            .map(|state| Self::live_hud_size(settings, &state))
+            .unwrap_or_else(|_| Self::compute_hud_size(settings, 0));
 
         let hud_id = ViewportId::from_hash_of("xbox_hud_overlay_viewport");
-        let hud_size = Self::compute_hud_size(settings, combo_count);
         let hud_pos = Self::compute_overlay_position(
             settings.horizontal_pos,
             settings.vertical_pos,
@@ -461,7 +597,7 @@ impl OverlayRenderer {
         let (initial_visible, drag_unlocked_now) = self
             .shared_state
             .read()
-            .map(|s| (s.visible, s.overlay_drag_unlocked))
+            .map(|s| (show_hud(&s, settings), s.overlay_drag_unlocked))
             .unwrap_or((settings.visible_on_start, false));
 
         let hud_builder = ViewportBuilder::default()
@@ -500,10 +636,10 @@ impl OverlayRenderer {
                 return;
             };
 
-            let should_show = snapshot.visible;
+            let should_show = show_hud(&snapshot, &cfg);
             let drag_unlocked = snapshot.overlay_drag_unlocked;
             let ppp = vp_ctx.pixels_per_point();
-            let desired_size = Self::compute_hud_size(&cfg, snapshot.combos.len());
+            let desired_size = Self::live_hud_size(&cfg, &snapshot);
             let desired_pos = Self::compute_overlay_position(
                 cfg.horizontal_pos,
                 cfg.vertical_pos,
@@ -554,6 +690,7 @@ impl OverlayRenderer {
                     &snapshot,
                     &press,
                     cfg.hud_scale,
+                    cfg.hud_mode,
                     cfg.background_opacity,
                     drag_unlocked,
                 );
@@ -579,6 +716,8 @@ impl OverlayRenderer {
             ctx.request_repaint_of(hud_id);
         }
 
+        crate::keyboard::viewport(ctx,self.shared_state.clone(),colors,settings.keyboard);
+        self.show_radial(ctx, colors);
         self.show_cursor_hover_viewport_deferred(ctx, settings);
     }
 }
@@ -587,14 +726,16 @@ impl OverlayRenderer {
 #[allow(dead_code)]
 pub struct OverlayApp {
     renderer: OverlayRenderer,
+    colors: crate::main_app::Palette,
     settings: OverlaySettings,
 }
 
 #[allow(dead_code)]
 impl OverlayApp {
-    pub fn new(shared_state: SharedOverlayState, settings: OverlaySettings) -> Self {
+    pub fn new(shared_state: SharedOverlayState, settings: OverlaySettings, colors: crate::main_app::Palette) -> Self {
         Self {
             renderer: OverlayRenderer::new(shared_state),
+            colors,
             settings,
         }
     }
@@ -644,9 +785,21 @@ impl eframe::App for OverlayApp {
             return;
         };
         let press = anim.press_anims.clone();
+        if matches!(self.settings.hud_mode, HudMode::Adaptive | HudMode::Compact) {
+            let size = OverlayRenderer::live_hud_size(&self.settings, &snapshot);
+            if size != anim.last_size {
+                anim.last_size = size;
+                let pos = OverlayRenderer::compute_overlay_position(
+                    self.settings.horizontal_pos, self.settings.vertical_pos,
+                    size, ctx.pixels_per_point(),
+                );
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+            }
+        }
         drop(anim);
 
-        let should_show = snapshot.visible;
+        let should_show = show_hud(&snapshot, &self.settings);
         win_input::sync_overlay_window_win32(HUD_WINDOW_TITLE, should_show, true);
         if should_show {
             render_main_hud_panel(
@@ -654,11 +807,14 @@ impl eframe::App for OverlayApp {
                 &snapshot,
                 &press,
                 self.settings.hud_scale,
+                self.settings.hud_mode,
                 self.settings.background_opacity,
                 false,
             );
         }
 
+        crate::keyboard::viewport(ctx,self.renderer.shared_state.clone(),self.colors,self.settings.keyboard);
+        self.renderer.show_radial(ctx, self.colors);
         self.renderer
             .show_cursor_hover_viewport_deferred(ctx, &self.settings);
 
@@ -670,7 +826,24 @@ impl eframe::App for OverlayApp {
     }
 }
 
-fn cursor_screen_pos_px() -> Option<[i32; 2]> {
+fn wheel_side(percent: f32, available: f32) -> f32 {
+    (244.0 * percent.clamp(25.0, 200.0) / 50.0).min(available)
+}
+
+// Prefer above the cursor. Flip below near the top, and stay on its monitor.
+fn wheel_placement(cursor: [i32; 2], area: [i32; 4], side: f32, ppp: f32) -> (Pos2, Pos2) {
+    let [left, top, w, h] = area.map(|v| v as f32 / ppp);
+    let [x, y] = cursor.map(|v| v as f32 / ppp);
+    let above = y - side - 12.0;
+    let origin = Pos2::new(
+        (x - side * 0.5).clamp(left, (left + w - side).max(left)),
+        (if above >= top { above } else { y + 24.0 }).clamp(top, (top + h - side).max(top)),
+    );
+    let anchor = Pos2::new((x - origin.x).clamp(0.0, side), (y - origin.y).clamp(0.0, side));
+    (origin, anchor)
+}
+
+pub(crate) fn cursor_screen_pos_px() -> Option<[i32; 2]> {
     let mut pt = windows::Win32::Foundation::POINT::default();
     let ok = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok();
     ok.then_some([pt.x, pt.y])
@@ -713,6 +886,7 @@ fn render_main_hud_panel(
     snapshot: &OverlayState,
     press_anims: &HashMap<XboxButton, f32>,
     hud_scale: f32,
+    mode: HudMode,
     background_opacity_pct: f32,
     drag_unlocked: bool,
 ) -> bool {
@@ -755,6 +929,7 @@ fn render_main_hud_panel(
             y = draw_hud_header(painter, Pos2::new(x, y), snapshot, s);
             y += 6.0 * s;
 
+            let show_button = |btn| show_button(snapshot, mode, btn);
             let ordered_buttons = [
                 XboxButton::A,
                 XboxButton::B,
@@ -772,6 +947,7 @@ fn render_main_hud_panel(
             let icon_slot_w = 28.0 * s;
 
             for btn in ordered_buttons {
+                if !show_button(btn) { continue; }
                 let st = snapshot.button_state(btn);
                 let press_anim = press_anims.get(&btn).copied().unwrap_or(0.0);
                 let slot = Rect::from_min_size(Pos2::new(x, y), Vec2::new(icon_slot_w, row_h));
@@ -782,6 +958,7 @@ fn render_main_hud_panel(
                     slot,
                     &ButtonDrawParams {
                         press_anim,
+                        fill: COLOR_BASE_WHITE,
                         analog_value: st.analog_value,
                         hold_progress: st.hold_progress,
                         show_hold_ring: st.show_hold_ring,
@@ -819,39 +996,31 @@ fn render_main_hud_panel(
             }
 
             // D-Pad Cluster row
-            {
+            let directions = DPAD;
+            if directions.into_iter().any(show_button) {
                 let dpad_slot =
                     Rect::from_min_size(Pos2::new(x, y), Vec2::new(icon_slot_w, 28.0 * s));
-                let arm_press = [
-                    press_anims.get(&XboxButton::DPadUp).copied().unwrap_or(0.0),
-                    press_anims.get(&XboxButton::DPadDown).copied().unwrap_or(0.0),
-                    press_anims.get(&XboxButton::DPadLeft).copied().unwrap_or(0.0),
-                    press_anims.get(&XboxButton::DPadRight).copied().unwrap_or(0.0),
-                ];
-                let max_dpad = arm_press.iter().copied().fold(0.0f32, f32::max);
+                let pressed = |btn| press_anims.get(&btn).copied().unwrap_or(0.0);
+                let max_dpad = [XboxButton::DPadUp, XboxButton::DPadDown,
+                    XboxButton::DPadLeft, XboxButton::DPadRight]
+                    .into_iter().map(pressed).fold(0.0f32, f32::max);
+                let show_hold_ring = snapshot.dpad.any_show_hold_ring();
                 draw_dpad_cluster_styled(
                     painter,
                     dpad_slot,
-                    &snapshot.dpad,
-                    arm_press,
-                    snapshot.dpad.max_hold_progress(),
-                    snapshot.dpad.any_show_hold_ring(),
-                    0.0,
-                    !snapshot.dpad.any_show_hold_ring() && max_dpad > 0.15,
-                    false,
-                    1.0,
+                    &ButtonDrawParams {
+                        hold_progress: snapshot.dpad.max_hold_progress(),
+                        show_hold_ring,
+                        active_double_ring: !show_hold_ring && max_dpad > 0.15,
+                        ..Default::default()
+                    },
+                    |btn| pressed(btn) > 0.05,
                 );
 
-                let active_dir = active_dpad_dir_text(snapshot);
-                let dpad_label = if let Some(dir) = active_dir {
-                    format!(
-                        "{} ({})",
-                        snapshot.dpad.cluster_label.to_ascii_uppercase(),
-                        dir
-                    )
-                } else {
-                    snapshot.dpad.cluster_label.to_ascii_uppercase()
-                };
+                let dpad_label = directions.into_iter()
+                    .find(|&btn| snapshot.button_state(btn).is_pressed)
+                    .map(|btn| snapshot.button_state(btn).action_label)
+                    .unwrap_or_else(|| snapshot.dpad.cluster_label.clone());
 
                 draw_condensed_text(
                     painter,
@@ -867,6 +1036,7 @@ fn render_main_hud_panel(
 
             // Menu (Start) & View (Select)
             for btn in [XboxButton::Select, XboxButton::Start] {
+                if !show_button(btn) { continue; }
                 let st = snapshot.button_state(btn);
                 let press_anim = press_anims.get(&btn).copied().unwrap_or(0.0);
                 let slot = Rect::from_min_size(Pos2::new(x, y), Vec2::new(icon_slot_w, row_h));
@@ -877,6 +1047,7 @@ fn render_main_hud_panel(
                     slot,
                     &ButtonDrawParams {
                         press_anim,
+                        fill: COLOR_BASE_WHITE,
                         analog_value: st.analog_value,
                         hold_progress: st.hold_progress,
                         show_hold_ring: st.show_hold_ring,
@@ -901,7 +1072,8 @@ fn render_main_hud_panel(
             }
 
             // Thin horizontal divider above Combos section
-            if !snapshot.combos.is_empty() {
+            let mut combos = visible_combos(snapshot, mode).peekable();
+            if combos.peek().is_some() {
                 y += 4.0 * s;
                 let line_col = with_alpha(Color32::from_rgba_unmultiplied(255, 255, 255, 110), 1.0);
                 painter.line_segment(
@@ -910,7 +1082,7 @@ fn render_main_hud_panel(
                 );
                 y += 7.0 * s;
 
-                for combo in &snapshot.combos {
+                for combo in combos {
                     let combo_row_h = 22.0 * s;
                     let mut cx = x;
                     for (i, &btn) in combo.buttons.iter().enumerate() {
@@ -941,7 +1113,18 @@ fn render_main_hud_panel(
                         } else {
                             press_anims.get(&btn).copied().unwrap_or(0.0) * 0.5
                         };
-                        draw_mini_combo_badge(painter, btn, mini_slot, p_anim, s);
+                        draw_xbox_button(
+                            painter,
+                            btn,
+                            mini_slot,
+                            &ButtonDrawParams {
+                                press_anim: p_anim,
+                                fill: lerp_color_alpha(
+                                    COLOR_BASE_WHITE, COLOR_PRESSED_GRAY, p_anim, 1.0,
+                                ),
+                                ..Default::default()
+                            },
+                        );
                         cx += mini_w + 2.0 * s;
                     }
 
@@ -1059,6 +1242,7 @@ fn render_cursor_hover_panel(
                 icon_rect,
                 &ButtonDrawParams {
                     press_anim,
+                    fill: COLOR_BASE_WHITE,
                     analog_value: if show_ring { 1.0 } else { press_anim },
                     hold_progress,
                     show_hold_ring: show_ring,
@@ -1093,7 +1277,9 @@ fn draw_hud_header(painter: &egui::Painter, origin: Pos2, state: &OverlayState, 
         Stroke::new(1.0_f32, COLOR_DETAIL_DARK),
     );
 
-    let mode_tag = if !state.controller_connected {
+    let mode_tag = if state.shifted {
+        "SHIFT"
+    } else if !state.controller_connected {
         "OFFLINE"
     } else if state.is_simulation {
         "DEMO"
@@ -1156,59 +1342,111 @@ fn draw_stick_mini_widget(painter: &egui::Painter, center: Pos2, axis: [f32; 2],
     painter.circle_filled(center + offset, 2.4 * s, COLOR_DETAIL_DARK);
 }
 
-fn draw_mini_combo_badge(
-    painter: &egui::Painter,
-    button: XboxButton,
-    rect: Rect,
-    press_anim: f32,
-    s: f32,
-) {
-    let scale = 1.0 - 0.08 * press_anim.clamp(0.0, 1.0);
-    let fill = lerp_color_alpha(COLOR_BASE_WHITE, COLOR_PRESSED_GRAY, press_anim, 1.0);
-    let outline = Stroke::new(1.1_f32, COLOR_DETAIL_DARK);
-
-    let scaled = Rect::from_center_size(rect.center(), rect.size() * scale);
-    match button {
-        XboxButton::LB | XboxButton::RB | XboxButton::LT | XboxButton::RT => {
-            painter.rect(scaled, CornerRadius::same(3), fill, outline, StrokeKind::Middle);
-        }
-        _ => {
-            let r = (scaled.width().min(scaled.height()) * 0.46).max(5.0);
-            painter.circle(scaled.center(), r, fill, outline);
-        }
-    }
-
-    let lbl = match button {
-        XboxButton::Select => "VW",
-        XboxButton::Start => "MN",
-        other => other.short_name(),
-    };
-    painter.text(
-        scaled.center(),
-        Align2::CENTER_CENTER,
-        lbl,
-        FontId::proportional((8.5 * s * scale).max(7.0)),
-        COLOR_DETAIL_DARK,
-    );
-}
-
-fn active_dpad_dir_text(state: &OverlayState) -> Option<&'static str> {
-    if state.dpad.up.is_pressed {
-        Some("UP")
-    } else if state.dpad.down.is_pressed {
-        Some("DOWN")
-    } else if state.dpad.left.is_pressed {
-        Some("LEFT")
-    } else if state.dpad.right.is_pressed {
-        Some("RIGHT")
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_hud_collapses_rows_and_keeps_bottom_anchor() {
+        let mut cfg = OverlaySettings::default();
+        cfg.hud_mode = HudMode::Adaptive;
+        cfg.hud_scale = 1.0;
+        let mut state = OverlayState::default();
+        state.combos = vec![crate::overlay_state::ComboHudEntry {
+            buttons: vec![XboxButton::A, XboxButton::RB],
+            action_label: "Combo".into(),
+            is_active: false,
+            hold_progress: 0.0,
+            show_hold_ring: false,
+        }];
+        for btn in XboxButton::ALL {
+            state.set_button_meta(btn, "Unassigned", false);
+        }
+        state.set_button_meta(XboxButton::A, "Click", false);
+        let small = OverlayRenderer::live_hud_size(&cfg, &state);
+        state.set_button_meta(XboxButton::Start, "Menu", false);
+        state.set_button_meta(XboxButton::DPadUp, "Up", false);
+        state.set_button_meta(XboxButton::DPadDown, "Down", false);
+        state.set_button(XboxButton::A, true, 1.0, 0.0);
+        let large = OverlayRenderer::live_hud_size(&cfg, &state);
+        assert_eq!(large.y - small.y, 28.0 + 30.0 + 11.0 + 24.0);
+        let top = |size| OverlayRenderer::compute_overlay_position(0.0, 100.0, size, 1.0).y;
+        assert!(top(small) > top(large));
+        assert_eq!(top(small) + small.y, top(large) + large.y);
+    }
+
+    #[test]
+    fn wheel_tracks_cursor_and_stays_on_its_monitor() {
+        assert_eq!(wheel_side(50.0, 1080.0), 244.0);
+        assert_eq!(wheel_side(200.0, 1080.0), 976.0);
+        assert_eq!(wheel_side(200.0, 720.0), 720.0);
+        let monitor = [-1920, 0, 1920, 1080];
+        let (pos, anchor) = wheel_placement([-960, 900], monitor, 244.0, 1.5);
+        assert_eq!(pos, Pos2::new(-762.0, 344.0));
+        assert_eq!(anchor, Pos2::new(122.0, 244.0));
+        let (pos, anchor) = wheel_placement([-2, 5], monitor, 244.0, 1.0);
+        assert_eq!(pos, Pos2::new(-244.0, 29.0));
+        assert_eq!(anchor.y, 0.0);
+    }
+
+    #[test]
+    fn compact_hud_moves_down_when_pressed_rows_disappear() {
+        let cfg = OverlaySettings {
+            hud_mode: HudMode::Compact,
+            hud_scale: 1.0,
+            ..Default::default()
+        };
+        let mut state = OverlayState::default();
+        state.set_button(XboxButton::A, true, 1.0, 0.0);
+        state.set_button(XboxButton::Start, true, 1.0, 0.0);
+        state.set_button(XboxButton::DPadRight, true, 1.0, 0.0);
+        let large = OverlayRenderer::live_hud_size(&cfg, &state);
+        state.set_button(XboxButton::Start, false, 0.0, 0.0);
+        state.set_button(XboxButton::DPadRight, false, 0.0, 0.0);
+        let small = OverlayRenderer::live_hud_size(&cfg, &state);
+        let top = |size| OverlayRenderer::compute_overlay_position(0.0, 100.0, size, 1.0).y;
+        assert_eq!(large.y - small.y, 28.0 + 30.0);
+        assert_eq!(top(small) - top(large), 58.0);
+    }
+
+    #[test]
+    fn hud_renders_all_modes_and_compact_omits_idle_rows() {
+        let ctx = egui::Context::default();
+        configure_gta6_fonts(&ctx);
+        let mut state = OverlayState::default();
+        state.set_button(XboxButton::A, true, 1.0, 0.0);
+        let mut full = 0;
+        for mode in [HudMode::Full, HudMode::Compact, HudMode::Adaptive,
+            HudMode::AutoHide, HudMode::OnDemand] {
+            let output = ctx.run(Default::default(), |ctx| {
+                render_main_hud_panel(ctx, &state, &HashMap::new(), 0.9, mode, 0.0, false);
+            });
+            assert!(!output.shapes.is_empty());
+            if mode == HudMode::Full { full = output.shapes.len(); }
+            if mode == HudMode::Compact { assert!(output.shapes.len() < full); }
+        }
+    }
+
+    #[test]
+    fn smart_modes_respect_activity_and_manual_visibility() {
+        let mut cfg = OverlaySettings::default();
+        let mut state = OverlayState::default();
+        cfg.hud_mode = HudMode::AutoHide;
+        state.last_input = Instant::now() - Duration::from_secs(5);
+        assert!(!show_hud(&state, &cfg));
+        state.last_input = Instant::now();
+        assert!(show_hud(&state, &cfg));
+        cfg.hud_mode = HudMode::Compact;
+        assert!(!show_hud(&state, &cfg));
+        state.set_button(XboxButton::A, true, 1.0, 0.0);
+        assert!(show_hud(&state, &cfg));
+        cfg.hud_mode = HudMode::OnDemand;
+        assert!(!show_hud(&state, &cfg));
+        state.set_button(cfg.demand_button, true, 1.0, 0.0);
+        assert!(show_hud(&state, &cfg));
+        state.visible = false;
+        assert!(!show_hud(&state, &cfg));
+    }
 
     #[test]
     fn bottom_right_prompt_is_anchored_in_bottom_right_quadrant() {

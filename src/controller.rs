@@ -136,6 +136,79 @@ pub fn find_connected_controller(preferred_index: u32, settings: &AppSettings) -
     None
 }
 
+#[cfg(windows)]
+fn windows_battery() -> Option<String> {
+    use windows::Gaming::Input::Gamepad;
+    // Gamepad order is not the XInput slot order. Never guess between pads.
+    // The first WinRT query can race device enumeration. This runs off the input thread.
+    let mut pads = Gamepad::Gamepads().ok()?;
+    for _ in 0..8 {
+        if pads.Size().ok()? != 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        pads = Gamepad::Gamepads().ok()?;
+    }
+    if pads.Size().ok()? != 1 {
+        return None;
+    }
+    let pad = pads.GetAt(0).ok()?;
+    if let Ok(report) = pad.TryGetBatteryReport() {
+        if report.Status().ok() == Some(windows::System::Power::BatteryStatus::NotPresent) {
+            return None;
+        }
+        if let (Ok(left), Ok(full)) = (
+            report.RemainingCapacityInMilliwattHours(),
+            report.FullChargeCapacityInMilliwattHours(),
+        ) {
+            if let (Ok(left), Ok(full)) = (left.Value(), full.Value()) {
+                if full > 0 && (0..=full).contains(&left) {
+                    return Some(format!("Battery {:.0}%", 100. * left as f64 / full as f64));
+                }
+            }
+        }
+    }
+    pad.IsWireless().ok()?.then(|| "Wireless".into())
+}
+
+fn battery(slot: u32) -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::WinRT::*;
+        use windows::Win32::UI::Input::XboxController::*;
+        let mut info = XINPUT_BATTERY_INFORMATION::default();
+        if unsafe { XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut info) } == 0 {
+            if matches!(info.BatteryType, BATTERY_TYPE_ALKALINE | BATTERY_TYPE_NIMH) {
+                return battery_label(info).into();
+            }
+        }
+        if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok() {
+            let result = windows_battery();
+            unsafe {
+                RoUninitialize();
+            }
+            if let Some(label) = result {
+                return label;
+            }
+        }
+    }
+    "Battery unavailable".into()
+}
+
+fn set_rumble(slot: u32, on: bool) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::XboxController::{XInputSetState, XINPUT_VIBRATION};
+        let motors = XINPUT_VIBRATION {
+            wLeftMotorSpeed: if on { 22000 } else { 0 },
+            wRightMotorSpeed: if on { 14000 } else { 0 },
+        };
+        unsafe {
+            XInputSetState(slot, &motors);
+        }
+    }
+}
+
 /// Spawns the real XInput polling thread with hot-reload support when `settings_revision` changes.
 pub fn spawn_xinput_backend(
     shared_settings: SharedSettings,
@@ -156,6 +229,11 @@ pub fn spawn_xinput_backend(
         let mut last_tick = Instant::now();
         let mut active_slot = current_settings.controller_index;
         let mut was_connected = false;
+        let mut power_tick = None;
+        let mut battery_check: Option<(u32, Instant)> = None;
+        let (battery_tx, battery_rx) = std::sync::mpsc::channel();
+        let mut wheel_open = false;
+        let mut pulse: Option<(u32, Instant)> = None;
 
         while running.load(Ordering::Relaxed) {
             let rev = settings_revision.load(Ordering::Relaxed);
@@ -185,13 +263,61 @@ pub fn spawn_xinput_backend(
                 }
             }
 
+            let slot = snap.connected.then_some(active_slot);
+            if power_tick.is_none_or(|(old, last): (Option<u32>, Instant)| {
+                old != slot || now.duration_since(last) >= Duration::from_millis(250)
+            }) {
+                if let Ok(mut state) = overlay.write() {
+                    let level = state.battery.clone();
+                    state.power.tick(slot, now, level.as_deref());
+                }
+                power_tick = Some((slot, now));
+            }
+            if let Some((slot, until)) = pulse {
+                if !snap.connected || slot != active_slot || now >= until {
+                    set_rumble(slot, false);
+                    pulse = None;
+                }
+            }
             if snap.connected {
+                if battery_check.is_none_or(|(slot, time)| {
+                    slot != active_slot || time.elapsed() >= Duration::from_secs(15)
+                }) {
+                    let tx = battery_tx.clone();
+                    let token = (active_slot, now);
+                    if battery_check.is_some_and(|(old, _)| old != active_slot) {
+                        if let Ok(mut state) = overlay.write() {
+                            state.battery = None;
+                        }
+                    }
+                    battery_check = Some(token);
+                    std::thread::spawn(move || {
+                        let _ = tx.send((token, battery(token.0)));
+                    });
+                }
+                while let Ok((token, level)) = battery_rx.try_recv() {
+                    if battery_check == Some(token) {
+                        if let Ok(mut state) = overlay.write() {
+                            state.battery = Some(level);
+                        }
+                    }
+                }
                 live_active.store(true, Ordering::Relaxed);
                 was_connected = true;
                 mapper.update(&snap, dt, &overlay);
+                if mapper.wheel_open() && !wheel_open {
+                    set_rumble(active_slot, true);
+                    pulse = Some((active_slot, Instant::now() + Duration::from_millis(200)));
+                }
+                wheel_open = mapper.wheel_open();
             } else {
+                wheel_open = false;
                 live_active.store(false, Ordering::Relaxed);
                 if was_connected {
+                    battery_check = None;
+                    if let Ok(mut state) = overlay.write() {
+                        state.battery = None;
+                    }
                     was_connected = false;
                     mapper.update(&snap, dt, &overlay);
                 }
@@ -202,8 +328,14 @@ pub fn spawn_xinput_backend(
 
             let elapsed = now.elapsed();
             if elapsed < tick_dur {
-                std::thread::sleep(tick_dur - elapsed);
+                let wait = tick_dur - elapsed;
+                std::thread::sleep(pulse.map_or(wait, |(_, until)| {
+                    wait.min(until.saturating_duration_since(Instant::now()))
+                }));
             }
+        }
+        if let Some((slot, _)) = pulse {
+            set_rumble(slot, false);
         }
     })
 }
@@ -235,8 +367,7 @@ pub fn spawn_cursor_hover_monitor(
                     state.cursor_screen_pos = info.screen_pos;
                     state.bump_revision();
                     drag_unlocked = state.overlay_drag_unlocked;
-                    popup_should_show =
-                        (state.hover_prompt_enabled && hovering) || drag_unlocked;
+                    popup_should_show = (state.hover_prompt_enabled && hovering) || drag_unlocked;
                 }
             } else if let Ok(state) = overlay.read() {
                 drag_unlocked = state.overlay_drag_unlocked;
@@ -257,4 +388,61 @@ pub fn spawn_cursor_hover_monitor(
             std::thread::sleep(Duration::from_millis(25));
         }
     })
+}
+
+#[cfg(windows)]
+fn battery_label(
+    info: windows::Win32::UI::Input::XboxController::XINPUT_BATTERY_INFORMATION,
+) -> &'static str {
+    use windows::Win32::UI::Input::XboxController::*;
+    match info.BatteryType {
+        BATTERY_TYPE_WIRED => "Battery unavailable",
+        BATTERY_TYPE_UNKNOWN | BATTERY_TYPE_DISCONNECTED => "Battery unavailable",
+        _ => match info.BatteryLevel {
+            BATTERY_LEVEL_FULL => "Battery full",
+            BATTERY_LEVEL_MEDIUM => "Battery medium",
+            BATTERY_LEVEL_LOW => "Battery low",
+            BATTERY_LEVEL_EMPTY => "Battery empty",
+            _ => "Battery unavailable",
+        },
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn battery_reports_levels_only_for_wireless() {
+    use windows::Win32::UI::Input::XboxController::*;
+    for (kind, level, expected) in [
+        (
+            BATTERY_TYPE_WIRED,
+            BATTERY_LEVEL_EMPTY,
+            "Battery unavailable",
+        ),
+        (
+            BATTERY_TYPE_UNKNOWN,
+            BATTERY_LEVEL_FULL,
+            "Battery unavailable",
+        ),
+        (BATTERY_TYPE_ALKALINE, BATTERY_LEVEL_LOW, "Battery low"),
+        (BATTERY_TYPE_NIMH, BATTERY_LEVEL_MEDIUM, "Battery medium"),
+    ] {
+        assert_eq!(
+            battery_label(XINPUT_BATTERY_INFORMATION {
+                BatteryType: kind,
+                BatteryLevel: level
+            }),
+            expected
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "Requires a connected controller"]
+fn probe_connected_battery() {
+    let slot =
+        find_connected_controller(0, &AppSettings::default()).expect("No controller detected");
+    let report = battery(slot);
+    println!("Battery report: {report}");
+    assert_ne!(report, "Wired");
 }

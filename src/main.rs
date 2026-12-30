@@ -1,3 +1,5 @@
+mod battery;
+mod keyboard;
 mod button_renderer;
 mod config;
 mod controller;
@@ -5,6 +7,7 @@ mod input_mapper;
 mod main_app;
 mod overlay_app;
 mod overlay_state;
+mod radial;
 mod win_input;
 
 use std::path::PathBuf;
@@ -43,6 +46,7 @@ fn main() {
     {
         if let Ok(mut s) = overlay_state.write() {
             s.visible = settings.overlay.visible_on_start;
+            s.power=battery::Monitor::load();
         }
         let mapper = InputMapper::new(settings.clone(), false);
         mapper.sync_labels_to_overlay(&overlay_state);
@@ -53,6 +57,7 @@ fn main() {
     let force_demo = Arc::new(AtomicBool::new(initial_force_demo));
     let demo_force_hover = Arc::new(AtomicBool::new(false));
 
+    let battery_writer=battery::writer(overlay_state.clone(),running.clone());
     let xinput_handle = controller::spawn_xinput_backend(
         Arc::clone(&shared_settings),
         Arc::clone(&settings_revision),
@@ -91,7 +96,7 @@ fn main() {
             options,
             Box::new(move |cc| {
                 button_renderer::configure_gta6_fonts(&cc.egui_ctx);
-                Ok(Box::new(OverlayApp::new(state_clone, overlay_cfg)))
+                Ok(Box::new(OverlayApp::new(state_clone, overlay_cfg, settings.palette())))
             }),
         ) {
             eprintln!("Failed to launch overlay window: {}", err);
@@ -127,6 +132,7 @@ fn main() {
 
     running.store(false, Ordering::Relaxed);
     let _ = xinput_handle.join();
+    let _ = battery_writer.join();
     let _ = hover_handle.join();
     let _ = sim_handle.join();
 }

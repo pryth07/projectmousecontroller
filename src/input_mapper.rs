@@ -115,6 +115,13 @@ impl OutputRefCounts {
 pub struct InputMapper {
     settings: AppSettings,
     bindings: Vec<ParsedBinding>,
+    shifted: bool,
+    wheel: Option<crate::radial::Wheel>,
+    keyboard: Option<crate::keyboard::Keyboard>,
+    wait_neutral: bool,
+    combo_used: bool,
+    suppress_scroll: bool,
+    pending_bumper: Option<(XboxButton, f32)>,
     active_bindings: HashMap<String, ActiveActionHandle>,
     consumed_buttons: HashSet<XboxButton>,
     prev_pressed: HashSet<XboxButton>,
@@ -128,12 +135,32 @@ pub struct InputMapper {
     send_os_events: bool,
 }
 
+fn opens_task_switcher(action: &BindingConfig) -> bool {
+    matches!(action, BindingConfig::HoldModifierTap { hold_keys, tap_keys, .. }
+        if hold_keys.iter().any(|k| win_input::parse_key_name(k).is_some_and(|s| s.vk == 0x12))
+        && tap_keys.iter().any(|k| win_input::parse_key_name(k).is_some_and(|s| s.vk == 0x09)))
+}
+
+fn is_dpad_arrow(binding: &ParsedBinding) -> bool {
+    use XboxButton::*;
+    matches!(binding.buttons.as_slice(), [DPadUp | DPadDown | DPadLeft | DPadRight])
+        && matches!(&binding.action, BindingConfig::Key { keys, .. }
+            if keys.len() == 1 && win_input::parse_key_name(&keys[0])
+                .is_some_and(|spec| (0x25..=0x28).contains(&spec.vk)))
+}
+
 impl InputMapper {
     pub fn new(settings: AppSettings, send_os_events: bool) -> Self {
-        let bindings = settings.parsed_bindings();
+        let bindings = settings.for_layer(false).parsed_bindings();
         Self {
             settings,
             bindings,
+            shifted: false,
+            wheel: None,
+            keyboard: None, wait_neutral: false,
+            combo_used: false,
+            suppress_scroll: false,
+            pending_bumper: None,
             active_bindings: HashMap::new(),
             consumed_buttons: HashSet::new(),
             prev_pressed: HashSet::new(),
@@ -148,11 +175,18 @@ impl InputMapper {
         }
     }
 
+    pub fn wheel_open(&self) -> bool {
+        self.wheel.is_some()
+    }
+
     /// Hot-reload settings edited in the Main GUI without restarting.
     pub fn reload_settings(&mut self, settings: AppSettings, overlay: &SharedOverlayState) {
         self.release_all_active();
+        self.wheel = None;
+        self.pending_bumper = None;
         self.settings = settings;
-        self.bindings = self.settings.parsed_bindings();
+        self.shifted = self.settings.shift_enabled && self.prev_pressed.contains(&self.settings.shift_button);
+        self.bindings = self.settings.for_layer(self.shifted).parsed_bindings();
         self.sync_labels_to_overlay(overlay);
     }
 
@@ -191,12 +225,14 @@ impl InputMapper {
 
     /// Populate static labels, hold-ring eligibility, hover prompt buttons, and combos into `OverlayState`.
     pub fn sync_labels_to_overlay(&self, overlay: &SharedOverlayState) {
-        let hover_buttons = Self::resolve_hover_link_buttons(&self.settings);
+        let hover_buttons = Self::resolve_hover_link_buttons(&self.settings.for_layer(self.shifted));
 
         if let Ok(mut state) = overlay.write() {
             state.effective_cursor_speed = self.settings.cursor.default_speed;
             state.hover_prompt_enabled = self.settings.overlay.cursor_hover_prompt;
             state.hover_link_buttons = hover_buttons;
+            state.shifted = self.shifted;
+            state.wheel = self.wheel.clone();
 
             for btn in XboxButton::ALL {
                 if let Some(binding) = self
@@ -214,7 +250,10 @@ impl InputMapper {
                 }
             }
 
-            state.dpad.cluster_label = "ARROW KEYS".to_string();
+            if self.settings.shift_enabled {
+                state.set_button_meta(self.settings.shift_button, "Hold for Shift", false);
+            }
+            state.dpad.cluster_label = if self.shifted { "D-PAD" } else { "ARROW KEYS" }.to_string();
             state.combos = self
                 .bindings
                 .iter()
@@ -237,12 +276,65 @@ impl InputMapper {
         let now = Instant::now();
 
         if !snapshot.connected {
+            self.keyboard=None;
+            self.wait_neutral=false;
+        } else if self.wait_neutral || self.keyboard.is_some() {
+            if self.wait_neutral {
+                self.wait_neutral=!snapshot.pressed.is_empty() || snapshot.left_stick.iter().chain(snapshot.right_stick.iter()).any(|v|v.abs()>0.4);
+            } else if let Some(k)=&mut self.keyboard {
+                if k.update(snapshot,&self.prev_pressed,dt,self.send_os_events,self.settings.overlay.keyboard) {
+                    self.keyboard=None;
+                    self.wait_neutral=true;
+                }
+            }
+            self.prev_pressed=snapshot.pressed.clone();
+            if let Ok(mut state)=overlay.write(){
+                state.keyboard=self.keyboard.clone();
+                state.bump_revision();
+            }
+            return;
+        }
+        use XboxButton::{LB, RB};
+        let both = snapshot.pressed.contains(&LB) && snapshot.pressed.contains(&RB);
+        let opening = snapshot.connected && self.settings.radial_enabled && both;
+        // A physical shortcut owns the entire gesture, including bumper release.
+        let mut selected_action = None;
+        if !opening {
+            if let Some(wheel) = self.wheel.take() {
+                if snapshot.connected && !self.combo_used && snapshot.pressed.iter().all(|b| matches!(b, LB | RB)) {
+                    selected_action = wheel.selected
+                        .filter(|&slot| crate::radial::direction(snapshot.right_stick) == Some(slot))
+                        .and_then(|slot| self.settings.wheel_actions.get(crate::radial::NAMES[slot]))
+                        .cloned();
+                }
+            }
+            self.combo_used = false;
+        }
+        if !snapshot.connected || snapshot.right_stick == [0.0; 2] {
+            self.suppress_scroll = false;
+        }
+
+        let shifted = snapshot.connected && self.settings.shift_enabled
+            && snapshot.pressed.contains(&self.settings.shift_button);
+        if shifted != self.shifted {
             self.release_all_active();
+            // Do not re-fire a held key as a different action on the other layer.
+            self.consumed_buttons.extend(self.prev_pressed.iter().copied());
+            self.shifted = shifted;
+            self.bindings = self.settings.for_layer(shifted).parsed_bindings();
+            self.sync_labels_to_overlay(overlay);
+        }
+
+        if !snapshot.connected {
+            self.release_all_active();
+            self.pending_bumper = None;
             self.press_started.clear();
             self.prev_pressed.clear();
             self.consumed_buttons.clear();
             self.dpad_release_elapsed.clear();
             if let Ok(mut state) = overlay.write() {
+                state.wheel = None;
+                state.keyboard=None;
                 if state.controller_connected {
                     state.controller_connected = false;
                     state.left_stick = [0.0, 0.0];
@@ -260,7 +352,10 @@ impl InputMapper {
             return;
         }
 
-        // Debounce mechanical D-Pad bounce (25ms release grace) so a single press never double-fires arrows.
+        // Keep a navigation tap latched through short contact dropouts.
+        let navigating = self.bindings.iter().any(|b| {
+            opens_task_switcher(&b.action) && self.active_bindings.contains_key(&b.raw_trigger)
+        });
         let mut effective_pressed = snapshot.pressed.clone();
         for dpad_btn in [
             XboxButton::DPadUp,
@@ -272,7 +367,8 @@ impl InputMapper {
                 self.dpad_release_elapsed.insert(dpad_btn, 0.0);
             } else if let Some(elapsed) = self.dpad_release_elapsed.get_mut(&dpad_btn) {
                 *elapsed += dt.max(0.0);
-                if *elapsed < 0.025 {
+                let grace = if navigating { 0.055 } else { 0.025 };
+                if *elapsed < grace {
                     effective_pressed.insert(dpad_btn);
                 } else {
                     self.dpad_release_elapsed.remove(&dpad_btn);
@@ -289,12 +385,49 @@ impl InputMapper {
             }
         }
 
+        if opening {
+            self.suppress_scroll = true;
+            self.combo_used |= snapshot.pressed.iter().any(|b| !matches!(b, LB | RB));
+            self.consumed_buttons.extend(effective_pressed.iter().copied());
+            if self.wheel.is_none() {
+                self.wheel = Some(crate::radial::Wheel {
+                    transparency: self.settings.radial_transparency,
+                    size_percent: self.settings.radial_size_percent,
+                    labels: crate::radial::NAMES.map(|name| self.settings.wheel_actions.get(name)
+                        .map(BindingConfig::display_label).unwrap_or_default()),
+                    selected: None,
+                });
+            }
+        }
+
+        // Allow slightly staggered bumper presses without leaking Ctrl/right click.
+        let mut delayed = None;
+        if self.settings.radial_enabled && !opening {
+            if let Some((btn, elapsed)) = self.pending_bumper.take() {
+                if !effective_pressed.contains(&btn) {
+                    if !self.consumed_buttons.contains(&btn) {
+                        effective_pressed.insert(btn);
+                    }
+                } else if elapsed + dt < 0.08 && effective_pressed.len() == 1 {
+                    self.pending_bumper = Some((btn, elapsed + dt));
+                    delayed = Some(btn);
+                }
+            } else if effective_pressed.len() == 1 {
+                delayed = [LB, RB].into_iter().find(|btn| effective_pressed.contains(btn)
+                    && !self.prev_pressed.contains(btn));
+                self.pending_bumper = delayed.map(|btn| (btn, 0.0));
+            }
+        } else {
+            self.pending_bumper = None;
+        }
+
         // Longest combos first.
         let mut desired_active: Vec<(usize, String)> = Vec::new();
         let mut claim_used: HashSet<XboxButton> = HashSet::new();
 
         for (idx, binding) in self.bindings.iter().enumerate() {
-            if binding.buttons.len() <= 1 {
+            if binding.buttons.len() <= 1 || (opening && (binding.buttons.len() < 3
+                || !binding.buttons.contains(&LB) || !binding.buttons.contains(&RB))) {
                 continue;
             }
             let all_pressed = binding.buttons.iter().all(|b| effective_pressed.contains(b));
@@ -316,12 +449,33 @@ impl InputMapper {
             }
             let btn = binding.buttons[0];
             if effective_pressed.contains(&btn)
+                && delayed != Some(btn)
                 && !claim_used.contains(&btn)
                 && !self.consumed_buttons.contains(&btn)
                 && !prefix_suppressed.contains(&btn)
             {
                 desired_active.push((idx, binding.raw_trigger.clone()));
             }
+        }
+
+        // If Alt+Tab and a direction arrive in one poll, open the switcher first.
+        let switching = desired_active.iter()
+            .any(|(idx, _)| opens_task_switcher(&self.bindings[*idx].action));
+        if switching && self.settings.native_alt_tab_dpad {
+            // The switcher can read the physical controller itself. Keep the HUD
+            // input intact, but suppress synthesized arrows until physical release,
+            // even if Alt is released before the direction.
+            desired_active.retain(|(idx, _)| {
+                let binding = &self.bindings[*idx];
+                if is_dpad_arrow(binding) {
+                    self.consumed_buttons.insert(binding.buttons[0]);
+                    false
+                } else {
+                    true
+                }
+            });
+        } else if switching {
+            desired_active.sort_by_key(|(idx, _)| is_dpad_arrow(&self.bindings[*idx]));
         }
 
         let desired_keys: HashSet<String> = desired_active.iter().map(|(_, k)| k.clone()).collect();
@@ -338,12 +492,36 @@ impl InputMapper {
         }
 
         let mut last_triggered_label: Option<String> = None;
+        let mut open_keyboard=false;
         let mut toggle_overlay_requested = false;
+        if let Some(wheel) = &mut self.wheel {
+            wheel.selected = if self.combo_used { None } else {
+                crate::radial::direction(snapshot.right_stick)
+            };
+        }
+        if let Some(mut action) = selected_action {
+            open_keyboard=matches!(action,BindingConfig::Keyboard{..});
+            toggle_overlay_requested = matches!(action, BindingConfig::ToggleOverlay { .. });
+            last_triggered_label = Some(action.display_label());
+            match &mut action {
+                BindingConfig::Key { hold, .. } | BindingConfig::Mouse { hold, .. } => *hold = false,
+                _ => {}
+            }
+            self.activate_binding("wheel", &action);
+            self.deactivate_binding("wheel");
+        }
 
         for (idx, key) in desired_active {
             if !self.active_bindings.contains_key(&key) {
                 let binding = &self.bindings[idx];
-                let action = binding.action.clone();
+                let mut action = binding.action.clone();
+                if switching && is_dpad_arrow(binding) {
+                    // Send down/up together. TapOnly remains active until a stable release.
+                    if let BindingConfig::Key { hold, .. } = &mut action {
+                        *hold = false;
+                    }
+                }
+                open_keyboard|=matches!(action,BindingConfig::Keyboard{..});
                 if matches!(action, BindingConfig::ToggleOverlay { .. }) {
                     toggle_overlay_requested = true;
                 }
@@ -352,6 +530,25 @@ impl InputMapper {
             }
         }
 
+        if open_keyboard {
+            self.release_all_active();
+            self.wheel=None;
+            self.pending_bumper=None;
+            self.dpad_release_elapsed.clear();
+            self.press_started.clear();
+            self.consumed_buttons.clear();
+            self.prev_pressed.clear();
+            self.keyboard=Some(Default::default());
+            self.wait_neutral=true;
+            if let Ok(mut state)=overlay.write(){
+                state.keyboard=self.keyboard.clone();
+                state.wheel=None;
+                for btn in XboxButton::ALL {state.set_button(btn,false,0.,0.);}
+                for combo in &mut state.combos{combo.is_active=false;combo.hold_progress=0.;}
+                state.bump_revision();
+            }
+            return;
+        }
         let (speed_mode, speed_mult) = self.compute_speed_modifier(&effective_pressed);
         let effective_speed = self.settings.cursor.default_speed * speed_mult;
 
@@ -361,6 +558,11 @@ impl InputMapper {
             if toggle_overlay_requested {
                 state.visible = !state.visible;
             }
+            if !effective_pressed.is_empty() || snapshot.left_stick != [0.0; 2]
+                || snapshot.right_stick != [0.0; 2] {
+                state.last_input = now;
+            }
+            state.wheel = self.wheel.clone();
             state.controller_connected = true;
             state.is_simulation = false;
             state.speed_mode = speed_mode;
@@ -439,7 +641,8 @@ impl InputMapper {
     ) -> HashSet<XboxButton> {
         let mut suppressed = HashSet::new();
         for binding in &self.bindings {
-            if binding.buttons.len() < 3 {
+            if binding.buttons.len() < 3 || (self.settings.radial_enabled
+                && crate::radial::KEYS.contains(&binding.raw_trigger.as_str())) {
                 continue;
             }
             let pressed_in_chord: Vec<XboxButton> = binding
@@ -449,7 +652,10 @@ impl InputMapper {
                 .filter(|b| pressed.contains(b) && !already_claimed.contains(b))
                 .collect();
 
-            if pressed_in_chord.len() >= 2 && pressed_in_chord.len() < binding.buttons.len() {
+            // A held Shift is already implicit in the layer. It cannot by itself
+            // turn an ordinary layer shortcut into a pending three-button chord.
+            let implicit = usize::from(self.shifted && pressed_in_chord.contains(&self.settings.shift_button));
+            if pressed_in_chord.len() >= 2 + implicit && pressed_in_chord.len() < binding.buttons.len() {
                 for b in pressed_in_chord {
                     suppressed.insert(b);
                 }
@@ -532,13 +738,17 @@ impl InputMapper {
                 ActiveActionHandle::KeyHold(hold_specs)
             }
             BindingConfig::Macro { macro_name, .. } => {
-                if let Some(macro_def) = self
+                if let Some(mut macro_def) = self
                     .settings
                     .macros
                     .iter()
                     .find(|m| m.name == *macro_name)
                     .cloned()
                 {
+                    if key == "wheel" {
+                        macro_def.hold_to_loop = false;
+                        macro_def.loop_count = 1;
+                    }
                     let keep_running = Arc::new(AtomicBool::new(true));
                     if self.send_os_events {
                         let flag = Arc::clone(&keep_running);
@@ -550,7 +760,7 @@ impl InputMapper {
                 }
             }
             BindingConfig::CursorSpeed { .. } => ActiveActionHandle::SpeedMod,
-            BindingConfig::ToggleOverlay { .. } => ActiveActionHandle::ToggleOverlay,
+            BindingConfig::Keyboard{..} | BindingConfig::ToggleOverlay { .. } => ActiveActionHandle::ToggleOverlay,
         };
 
         self.active_bindings.insert(key.to_string(), handle);
@@ -616,7 +826,7 @@ impl InputMapper {
             self.cursor_accum_y = 0.0;
         }
 
-        let [rx, ry] = snapshot.right_stick;
+        let [rx, ry] = if self.suppress_scroll { [0.0; 2] } else { snapshot.right_stick };
         let r_mag = (rx * rx + ry * ry).sqrt();
         if r_mag > 0.001 {
             let wheel_rate = self.settings.scroll.speed * 120.0;
@@ -706,6 +916,144 @@ mod tests {
     use crate::overlay_state::OverlayState;
 
     #[test]
+    fn shift_releases_outputs_and_does_not_replay_held_buttons() {
+        let mut cfg = AppSettings::default();
+        cfg.shift_enabled = true;
+        cfg.shift_bindings = cfg.bindings.clone();
+        cfg.shift_bindings.insert("A".into(), cfg.bindings["RB"].clone());
+        cfg.shift_bindings.remove("RB");
+        cfg.shift_bindings.remove("RS");
+        let overlay = OverlayState::new_shared();
+        let mut mapper = InputMapper::new(cfg, false);
+        let mut snap = ControllerSnapshot { connected: true, ..Default::default() };
+        snap.pressed.insert(XboxButton::LB);
+        snap.pressed.insert(XboxButton::A);
+        mapper.update(&snap, 0.01, &overlay);
+        assert!(overlay.read().unwrap().shifted);
+        assert!(mapper.active_bindings.contains_key("A"));
+        assert!(!mapper.active_bindings.contains_key("LB"));
+        assert_eq!(overlay.read().unwrap().hover_link_buttons.right_click, Some(XboxButton::A));
+        snap.pressed.remove(&XboxButton::LB);
+        mapper.update(&snap, 0.01, &overlay);
+        assert!(mapper.active_bindings.is_empty());
+        assert!(!overlay.read().unwrap().shifted);
+        snap.pressed.clear();
+        mapper.update(&snap, 0.01, &overlay);
+        snap.pressed.insert(XboxButton::A);
+        mapper.update(&snap, 0.01, &overlay);
+        assert!(mapper.active_bindings.contains_key("A"));
+    }
+
+    #[test]
+    fn analog_slot_commits_once_unless_centered_or_a_chord_was_used() {
+        use XboxButton::*;
+        for (center, combo, empty) in [
+            (false, false, false), (true, false, false),
+            (false, true, false), (false, false, true),
+        ] {
+            let mut cfg = AppSettings::default();
+            assert!(cfg.wheel_actions.is_empty());
+            assert_eq!(cfg.radial_size_percent, 50.0);
+            assert_eq!(cfg.radial_transparency, 30.0);
+            cfg.wheel_actions.insert("Right".into(), cfg.bindings["LB+RB+Select"].clone());
+            let saved = serde_json::to_string(&cfg).unwrap();
+            let mut mapper = InputMapper::new(serde_json::from_str(&saved).unwrap(), false);
+            let overlay = OverlayState::new_shared();
+            mapper.sync_labels_to_overlay(&overlay);
+            let before = overlay.read().unwrap().visible;
+            let mut snap = ControllerSnapshot { connected: true, right_stick: [1.0, 0.0], ..Default::default() };
+            snap.pressed.extend([LB, RB]);
+            mapper.update(&snap, 0.01, &overlay);
+            let wheel = overlay.read().unwrap().wheel.clone().unwrap();
+            assert_eq!(wheel.selected, Some(2));
+            assert_eq!(wheel.labels[2], "Toggle Overlay");
+            assert_eq!(mapper.scroll_accum_x, 0.0);
+            if combo {
+                snap.pressed.insert(A);
+                mapper.update(&snap, 0.01, &overlay);
+                assert!(mapper.active_bindings.contains_key("LB+RB+A"));
+                snap.pressed.remove(&A);
+                mapper.update(&snap, 0.01, &overlay);
+            }
+            if empty {
+                snap.right_stick = [-1.0, 0.0];
+                mapper.update(&snap, 0.01, &overlay);
+                let wheel = overlay.read().unwrap().wheel.clone().unwrap();
+                assert_eq!(wheel.selected, Some(6));
+                assert!(wheel.labels[6].is_empty());
+            }
+            if center { snap.right_stick = [0.0; 2]; }
+            snap.pressed.remove(&LB);
+            for _ in 0..4 { mapper.update(&snap, 0.01, &overlay); }
+            assert_eq!(overlay.read().unwrap().visible != before, !center && !combo && !empty);
+            assert_eq!(mapper.scroll_accum_x, 0.0);
+        }
+    }
+
+    #[test]
+    fn radial_chords_fire_on_button_down_only() {
+        use XboxButton::*;
+        for shift_enabled in [false, true] {
+            let mut cfg = AppSettings::default();
+            cfg.shift_enabled = shift_enabled;
+            cfg.shift_bindings = cfg.bindings.clone();
+            let overlay = OverlayState::new_shared();
+            let mut mapper = InputMapper::new(cfg, false);
+            mapper.sync_labels_to_overlay(&overlay);
+            let mut snap = ControllerSnapshot { connected: true, ..Default::default() };
+            snap.pressed.insert(RB);
+            mapper.update(&snap, 0.01, &overlay);
+            snap.pressed.insert(LB);
+            snap.right_stick = [1.0, 0.0];
+            for _ in 0..20 { mapper.update(&snap, 0.01, &overlay); }
+            assert!(mapper.active_bindings.is_empty());
+            let before = overlay.read().unwrap().visible;
+            for (button, slot) in [(A, 4), (B, 2), (Y, 0), (Select, 6)] {
+                snap.pressed.insert(button);
+                for _ in 0..10 { mapper.update(&snap, 0.01, &overlay); }
+                assert_eq!(mapper.active_bindings.len(), 1);
+                assert!(mapper.active_bindings.contains_key(crate::radial::KEYS[slot]));
+                let state = overlay.read().unwrap();
+                assert!(state.wheel.as_ref().unwrap().selected.is_none());
+                assert!(state.wheel.as_ref().unwrap().labels.iter().all(String::is_empty));
+                assert!(state.combos.iter().any(|c| c.is_active && c.buttons.contains(&button)));
+                drop(state);
+                snap.pressed.remove(&button);
+                mapper.update(&snap, 0.01, &overlay);
+                assert!(mapper.active_bindings.is_empty());
+            }
+            assert_ne!(overlay.read().unwrap().visible, before);
+            snap.pressed.insert(LS);
+            mapper.update(&snap, 0.01, &overlay);
+            assert!(mapper.active_bindings.is_empty());
+            snap.pressed.remove(&LB);
+            mapper.update(&snap, 0.01, &overlay);
+            assert!(overlay.read().unwrap().wheel.is_none());
+            assert!(mapper.active_bindings.is_empty());
+            assert_ne!(overlay.read().unwrap().visible, before);
+        }
+    }
+
+    #[test]
+    fn shifted_chords_take_priority_and_disconnect_resets_layer() {
+        let mut cfg = AppSettings::default();
+        cfg.radial_enabled = false;
+        cfg.shift_enabled = true;
+        cfg.shift_bindings = cfg.bindings.clone();
+        let overlay = OverlayState::new_shared();
+        let mut mapper = InputMapper::new(cfg, false);
+        let mut snap = ControllerSnapshot { connected: true, ..Default::default() };
+        snap.pressed.extend([XboxButton::LB, XboxButton::RB, XboxButton::A]);
+        mapper.update(&snap, 0.01, &overlay);
+        assert!(mapper.active_bindings.contains_key("LB+RB+A"));
+        assert_eq!(mapper.active_bindings.len(), 1);
+        snap.connected = false;
+        mapper.update(&snap, 0.01, &overlay);
+        assert!(!overlay.read().unwrap().shifted);
+        assert!(mapper.active_bindings.is_empty());
+    }
+
+    #[test]
     fn rs_and_rb_share_right_click_refcount() {
         let mut mapper = InputMapper::new(AppSettings::default(), false);
         let overlay = OverlayState::new_shared();
@@ -730,7 +1078,7 @@ mod tests {
 
     #[test]
     fn combo_lb_rb_a_suppresses_individual_clicks_and_consumes_buttons() {
-        let mut mapper = InputMapper::new(AppSettings::default(), false);
+        let mut mapper = InputMapper::new(AppSettings { radial_enabled: false, ..Default::default() }, false);
         let overlay = OverlayState::new_shared();
 
         let mut snap = ControllerSnapshot {
@@ -799,6 +1147,72 @@ mod tests {
     }
 
     #[test]
+    fn native_alt_tab_never_injects_arrows_or_replays_them_on_exit() {
+        use XboxButton::*;
+        let cfg: AppSettings = serde_json::from_str(include_str!("../settings.json")).unwrap();
+        for direction in [DPadLeft, DPadRight, DPadUp, DPadDown] {
+            let mut mapper = InputMapper::new(cfg.clone(), false);
+            let overlay = OverlayState::new_shared();
+            let mut snap = ControllerSnapshot { connected: true, ..Default::default() };
+            snap.pressed.insert(X);
+            mapper.update(&snap, 0.004, &overlay);
+            snap.pressed.insert(direction);
+            for _ in 0..50 {
+                mapper.update(&snap, 0.004, &overlay);
+                assert!(mapper.active_bindings.contains_key("X"));
+                assert!(!mapper.active_bindings.contains_key(direction.short_name()));
+                assert!(overlay.read().unwrap().button_state(direction).is_pressed);
+            }
+            snap.pressed.remove(&X);
+            mapper.update(&snap, 0.004, &overlay);
+            assert!(mapper.active_bindings.is_empty());
+            snap.pressed.clear();
+            mapper.update(&snap, 0.060, &overlay);
+            snap.pressed.insert(direction);
+            mapper.update(&snap, 0.004, &overlay);
+            assert!(matches!(mapper.active_bindings.get(direction.short_name()),
+                Some(ActiveActionHandle::KeyHold(_))));
+        }
+    }
+
+    #[test]
+    fn alt_tab_arrows_tap_once_and_rearm_after_stable_release() {
+        use XboxButton::*;
+        for direction in [DPadLeft, DPadRight, DPadUp, DPadDown] {
+            let cfg = AppSettings { native_alt_tab_dpad: false, ..Default::default() };
+            let mut mapper = InputMapper::new(cfg, false);
+            let overlay = OverlayState::new_shared();
+            let mut snap = ControllerSnapshot { connected: true, ..Default::default() };
+            let key = direction.short_name();
+            snap.pressed.extend([X, direction]);
+            mapper.update(&snap, 0.004, &overlay);
+            assert!(matches!(mapper.active_bindings.get(key), Some(ActiveActionHandle::TapOnly)));
+            let first = mapper.press_started[&direction];
+            for _ in 0..100 {
+                mapper.update(&snap, 0.004, &overlay);
+            }
+            snap.pressed.remove(&direction);
+            mapper.update(&snap, 0.035, &overlay);
+            assert!(mapper.active_bindings.contains_key(key));
+            snap.pressed.insert(direction);
+            mapper.update(&snap, 0.004, &overlay);
+            assert_eq!(mapper.press_started[&direction], first);
+            assert_eq!(mapper.outputs.key_counts[&win_input::parse_key_name("Alt").unwrap()], 1);
+            snap.pressed.remove(&direction);
+            mapper.update(&snap, 0.060, &overlay);
+            assert!(!mapper.active_bindings.contains_key(key));
+            snap.pressed.insert(direction);
+            mapper.update(&snap, 0.004, &overlay);
+            assert!(matches!(mapper.active_bindings.get(key), Some(ActiveActionHandle::TapOnly)));
+            snap.pressed.clear();
+            mapper.update(&snap, 0.060, &overlay);
+            snap.pressed.insert(direction);
+            mapper.update(&snap, 0.004, &overlay);
+            assert!(matches!(mapper.active_bindings.get(key), Some(ActiveActionHandle::KeyHold(_))));
+        }
+    }
+
+    #[test]
     fn dpad_debounces_brief_release_bounce() {
         let mut mapper = InputMapper::new(AppSettings::default(), false);
         let overlay = OverlayState::new_shared();
@@ -820,4 +1234,23 @@ mod tests {
         mapper.update(&snap, 0.020, &overlay);
         assert!(!mapper.active_bindings.contains_key("DPadDown"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn keyboard_from_wheel_closes_on_disconnect(){
+    use crate::overlay_state::OverlayState;
+    let mut cfg=AppSettings::default();
+    cfg.wheel_actions.insert("Right".into(),BindingConfig::Keyboard{label:None});
+    let state=OverlayState::new_shared();
+    let mut mapper=InputMapper::new(cfg,false);
+    let mut snap=ControllerSnapshot{connected:true,right_stick:[1.,0.],..Default::default()};
+    snap.pressed.extend([XboxButton::LB,XboxButton::RB]);
+    mapper.update(&snap,0.01,&state);
+    snap.pressed.clear();
+    mapper.update(&snap,0.01,&state);
+    assert!(state.read().unwrap().keyboard.is_some());
+    mapper.update(&ControllerSnapshot::default(),0.01,&state);
+    assert!(state.read().unwrap().keyboard.is_none());
+    assert!(!mapper.wait_neutral);
 }

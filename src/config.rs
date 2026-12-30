@@ -5,9 +5,45 @@ use std::path::Path;
 
 use crate::overlay_state::XboxButton;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StudioTheme {
+    #[default]
+    ViceSunset,
+    Monochrome,
+    Custom(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HudMode {
+    Full,
+    Compact,
+    Adaptive,
+    AutoHide,
+    OnDemand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomTheme {
+    pub name: String,
+    /// Base, surface, accent and text as 24-bit RGB.
+    pub colors: [u32; 4],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub theme: StudioTheme,
+    pub custom_themes: Vec<CustomTheme>,
+    /// Leave D-pad navigation to Windows while the mapper holds Alt for Alt+Tab.
+    pub native_alt_tab_dpad: bool,
+    pub radial_enabled: bool,
+    pub radial_transparency: f32,
+    pub radial_size_percent: f32,
+    pub wheel_actions: BTreeMap<String, BindingConfig>,
+    pub shift_enabled: bool,
+    pub shift_button: XboxButton,
+    pub shift_bindings: BTreeMap<String, BindingConfig>,
+    pub wireless_dongle: bool,
     pub controller_index: u32,
     pub poll_rate_hz: u32,
     pub cursor: CursorSettings,
@@ -43,6 +79,10 @@ pub struct ScrollSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlaySettings {
+    pub keyboard: crate::keyboard::Options,
+    pub hud_mode: HudMode,
+    pub idle_seconds: f32,
+    pub demand_button: XboxButton,
     pub visible_on_start: bool,
     /// Horizontal screen position percentage `0.0` (left) .. `100.0` (right). Default: `0.0`.
     pub horizontal_pos: f32,
@@ -194,6 +234,7 @@ pub enum BindingConfig {
         #[serde(default)]
         label: Option<String>,
     },
+    Keyboard { #[serde(default)] label: Option<String> },
     ToggleOverlay {
         #[serde(default)]
         label: Option<String>,
@@ -237,6 +278,7 @@ impl BindingConfig {
                 SpeedKind::Focus => format!("Focus ({:.1}x)", multiplier),
                 SpeedKind::Fast => format!("Fast ({:.1}x)", multiplier),
             }),
+            BindingConfig::Keyboard { label } => label.clone().unwrap_or_else(|| "Virtual keyboard".into()),
             BindingConfig::ToggleOverlay { label } => {
                 label.clone().unwrap_or_else(|| "Toggle HUD".to_string())
             }
@@ -249,7 +291,7 @@ impl BindingConfig {
             | BindingConfig::Key { hold_duration_ms, .. }
             | BindingConfig::HoldModifierTap { hold_duration_ms, .. }
             | BindingConfig::Macro { hold_duration_ms, .. } => *hold_duration_ms,
-            BindingConfig::CursorSpeed { .. } | BindingConfig::ToggleOverlay { .. } => None,
+            BindingConfig::Keyboard { .. } | BindingConfig::CursorSpeed { .. } | BindingConfig::ToggleOverlay { .. } => None,
         }
     }
 
@@ -274,7 +316,7 @@ impl BindingConfig {
             }
             BindingConfig::Macro { show_hold_ring, .. } => show_hold_ring.unwrap_or(true),
             BindingConfig::ToggleOverlay { .. } => true,
-            BindingConfig::CursorSpeed { .. } => false,
+            BindingConfig::Keyboard { .. } | BindingConfig::CursorSpeed { .. } => false,
         }
     }
 
@@ -301,6 +343,7 @@ impl BindingConfig {
             BindingConfig::CursorSpeed { mode, multiplier, .. } => {
                 format!("speed:{:?}:{:.2}", mode, multiplier)
             }
+            BindingConfig::Keyboard { .. } => "virtual_keyboard".into(),
             BindingConfig::ToggleOverlay { .. } => "toggle_overlay".to_string(),
         }
     }
@@ -349,6 +392,10 @@ impl Default for ScrollSettings {
 impl Default for OverlaySettings {
     fn default() -> Self {
         Self {
+            keyboard: Default::default(),
+            hud_mode: HudMode::Full,
+            idle_seconds: 3.0,
+            demand_button: XboxButton::LB,
             visible_on_start: true,
             horizontal_pos: 0.0, // Default: Left
             vertical_pos: 100.0, // Default: Bottom -> Bottom-Left
@@ -566,6 +613,17 @@ impl Default for AppSettings {
         );
 
         Self {
+            theme: StudioTheme::default(),
+            custom_themes: Vec::new(),
+            native_alt_tab_dpad: true,
+            radial_enabled: true,
+            radial_transparency: 30.0,
+            radial_size_percent: 50.0,
+            wheel_actions: BTreeMap::new(),
+            shift_enabled: false,
+            shift_button: XboxButton::LB,
+            shift_bindings: BTreeMap::new(),
+            wireless_dongle:false,
             controller_index: 0,
             poll_rate_hz: 240,
             cursor: CursorSettings::default(),
@@ -579,6 +637,22 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn editor_map(&mut self, shifted: bool, wheel: bool) -> &mut BTreeMap<String, BindingConfig> {
+        if wheel { return &mut self.wheel_actions; }
+        if shifted { &mut self.shift_bindings } else { &mut self.bindings }
+    }
+
+    pub fn for_layer(&self, shifted: bool) -> Self {
+        let mut layer = self.clone();
+        if shifted {
+            layer.bindings = std::mem::take(&mut layer.shift_bindings);
+        }
+        if self.shift_enabled {
+            layer.bindings.retain(|key, _| XboxButton::from_config_str(key) != Some(self.shift_button));
+        }
+        layer
+    }
+
     /// Load settings from `path`, or create a default `settings.json` if it doesn't exist.
     pub fn load_or_create(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();

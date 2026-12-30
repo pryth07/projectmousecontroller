@@ -129,6 +129,39 @@ pub fn sync_overlay_window_win32(title: &str, visible: bool, mouse_passthrough: 
     }
 }
 
+/// Monitor work area containing the pointer, in physical pixels.
+pub fn pointer_work_area([x, y]: [i32; 2]) -> [i32; 4] {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        let monitor = MonitorFromPoint(windows::Win32::Foundation::POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let r = info.rcWork;
+            return [r.left, r.top, r.right - r.left, r.bottom - r.top];
+        }
+    }
+    get_work_area()
+}
+
+#[cfg(windows)]
+#[path = "radial_window.rs"]
+mod radial_window;
+
+#[cfg(windows)]
+pub use radial_window::prepare_radial_window;
+
+#[cfg(not(windows))]
+pub fn prepare_radial_window(_: &str) -> bool { true }
+
+#[cfg(windows)]
+pub use radial_window::{show_radial_background,hide_radial_background,show_keyboard_background,hide_keyboard_background};
+
 /// Applies Win32 `LWA_COLORKEY` to a window so rounded corners / chroma pixels become transparent.
 pub fn apply_window_colorkey_win32(title: &str) {
     #[cfg(windows)]
@@ -474,5 +507,18 @@ mod tests {
         assert_eq!(parse_key_name("Win").map(|k| (k.vk, k.extended)), Some((0x5B, true)));
         assert_eq!(parse_key_name("F4").map(|k| k.vk), Some(0x73));
         assert_eq!(parse_key_name("w").map(|k| k.vk), Some(b'W' as u16));
+    }
+}
+
+pub fn type_character(ch: char) {
+    #[cfg(windows)] {
+        use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_UNICODE;
+        for &unit in ch.encode_utf16(&mut [0;2]).iter() {
+            send_inputs(&[false,true].map(|up| INPUT {
+                r#type:INPUT_KEYBOARD, Anonymous:INPUT_0{ki:KEYBDINPUT{
+                    wScan:unit,dwFlags:if up {KEYEVENTF_UNICODE|KEYEVENTF_KEYUP}else{KEYEVENTF_UNICODE},..Default::default()
+                }}
+            }));
+        }
     }
 }

@@ -2,3 +2,6 @@ target
 .agents
 GEMINI.md
 AGENTS.md
+
+/battery-history.json
+/battery-history.json.tmp

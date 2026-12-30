@@ -2322,6 +2322,7 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+ "tiny-skia",
  "windows 0.62.2",
 ]
 
