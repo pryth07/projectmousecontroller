@@ -1,0 +1,53 @@
+name: Refresh Orbit beta ZIP
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/refresh-beta.yml']
+permissions:
+  contents: write
+jobs:
+  windows:
+    if: github.event.head_commit.message == 'Rebuild the first beta ZIP with the Windows GUI fix'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 23e346ed7ffa66bc41f034dc273750f42d86c08d
+
+      - name: Select stable Rust for Windows x64
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+
+      - name: Test
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked
+
+      - name: Build release executable
+        run: cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin Orbit
+
+      - name: Package portable app
+        run: |
+          $folder = New-Item -ItemType Directory -Path 'target/portable' -Force
+          Copy-Item -LiteralPath 'target/release/Orbit.exe', 'README.md' -Destination $folder
+          New-Item -ItemType Directory -Path "$folder/assets" -Force | Out-Null
+          Copy-Item -LiteralPath 'assets/orbit-logo.svg' -Destination "$folder/assets"
+          $archive = "target/Orbit-v0.1.0-beta-windows-x64.zip"
+          Compress-Archive -LiteralPath "$folder/Orbit.exe", "$folder/README.md", "$folder/assets" -DestinationPath $archive -Force
+
+      - name: Verify GUI subsystem and replace beta ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $exe = [IO.File]::ReadAllBytes((Resolve-Path 'target/release/Orbit.exe'))
+          if ([BitConverter]::ToUInt16($exe, [BitConverter]::ToInt32($exe,60)+92) -ne 2) { throw 'Expected a GUI executable' }
+          $tag = 'v0.1.0-beta'
+          $release = gh api "repos/$env:GH_REPO/releases/tags/$tag" | ConvertFrom-Json
+          if (!$release.prerelease -or $release.assets.Count -ne 1 -or $release.assets[0].id -ne 976736454) { throw 'Beta asset changed' }
+          $release.body + "`n`n**Windows fix** — [Rebuilt from 23e346e](https://github.com/$env:GH_REPO/commit/23e346ed7ffa66bc41f034dc273750f42d86c08d). Orbit now launches without a console window. If you downloaded the earlier beta, download the ZIP again and replace Orbit.exe." | Set-Content notes.md
+          gh release upload $tag target/Orbit-v0.1.0-beta-windows-x64.zip --clobber
+          if ($LASTEXITCODE) { exit 1 }
+          gh release edit $tag --notes-file notes.md
