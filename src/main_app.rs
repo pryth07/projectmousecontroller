@@ -11,6 +11,7 @@ mod radial_settings;
 mod scenery;
 mod settings;
 mod theme;
+mod updates;
 
 use crate::config::StudioTheme;
 use components::{Click, MotionUi};
@@ -84,6 +85,7 @@ impl EditorTarget {
 }
 
 pub struct MainApp {
+    updates: updates::Updates,
     settings: AppSettings,
     shared_settings: SharedSettings,
     settings_revision: Arc<AtomicU64>,
@@ -162,6 +164,7 @@ impl MainApp {
             .unwrap_or_else(|| "Macro_1".to_string());
 
         let mut app = Self {
+            updates: updates::Updates::new(settings_path.with_file_name("update-channel.txt")),
             profiles: Default::default(),
             theme_editor: None,
             logo: None,
@@ -395,6 +398,7 @@ impl eframe::App for MainApp {
             });
 
         // Drive autonomous deferred viewports (stay active even when Orbit is minimized).
+        self.updates.dialog(ctx, colors, self.unsaved_changes);
         let overlay_cfg = self.settings.overlay.clone();
         self.overlay_renderer
             .show_secondary_viewports(ctx, &overlay_cfg, self.settings.palette());

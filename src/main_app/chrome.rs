@@ -229,7 +229,14 @@ impl MainApp {
                 });
         });
         p.hline(foot.x_range(), foot.top(), Stroke::new(1_f32, colors.line));
-        let dot = foot.left_center() + Vec2::X * 26.;
+        let narrow = bounds.width() < 680.;
+        let version_width = if narrow { 101. } else { 143. };
+        let version_rect = Rect::from_center_size(
+            foot.left_center() + Vec2::X * (12. + version_width / 2.),
+            Vec2::new(version_width, 41.),
+        );
+        self.updates.footer(ui, version_rect, colors, narrow);
+        let dot = foot.left_center() + Vec2::X * (version_width + 29.);
         let (status, color) = if !s.controller_connected {
             ("Disconnected", colors.muted)
         } else if s.is_simulation {
@@ -269,7 +276,7 @@ impl MainApp {
             let low = matches!(level, "Battery low" | "Battery empty")
                 || percent.is_some_and(|p| p <= 20);
             let color = if low { colors.accent } else { colors.text };
-            let origin = dot + Vec2::X * 130.;
+            let origin = dot + Vec2::X * 126.;
             let cell = Rect::from_center_size(origin + Vec2::X * 10., Vec2::new(21., 12.));
             p.rect_stroke(cell, 3, Stroke::new(1_f32, color), StrokeKind::Inside);
             p.rect_filled(
@@ -308,7 +315,7 @@ impl MainApp {
                     color,
                 );
             }
-            if bounds.width() > 600. {
+            if bounds.width() > 760. {
                 p.text(
                     origin + Vec2::X * 30.,
                     Align2::LEFT_CENTER,
@@ -334,9 +341,9 @@ impl MainApp {
                 self.settings.poll_rate_hz, s.effective_cursor_speed
             )
         };
-        if bounds.width() > 650. {
+        if bounds.width() > if battery.is_some() { 815. } else { 695. } {
             let area = Rect::from_min_max(
-                foot.min + Vec2::X * if battery.is_some() { 302. } else { 170. },
+                foot.min + Vec2::X * if battery.is_some() { 462. } else { 315. },
                 foot.max - Vec2::X * 315.,
             );
             p.with_clip_rect(area).text(
@@ -360,7 +367,7 @@ impl MainApp {
                 if ui.add(Click::new(label, true).wide(132., 33.)).clicked() {
                     self.save_to_disk();
                 }
-                if ui.motion_button("Reset defaults").clicked() {
+                if ui.motion_button(if narrow { "Reset" } else { "Reset defaults" }).clicked() {
                     self.edit_shift = false;
                     self.theme_editor = None;
                     self.settings = AppSettings {

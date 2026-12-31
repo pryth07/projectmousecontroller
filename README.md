@@ -147,6 +147,14 @@ The timer counts connected time while the app is running, including idle time. I
 
 Enable **Low battery alert** to get a notification when the estimate reaches 15% or Windows reports a low battery. Battery history is stored per XInput slot. Controllers that use the same slot share its history.
 
+## Updates and rollback
+
+Click the installed version in the lower-left corner. **Stable** lists stable releases only. **Beta** includes pre-releases as well. Orbit checks GitHub at launch and every six hours while running. Select **Check for updates** to refresh manually.
+
+Choose **Update** or open **Other versions** to select a specific version by channel and download size. Save pending settings first. Orbit only downloads a build after you confirm. It checks the ZIP against the SHA-256 digest from GitHub, replaces the executable in its current folder, and restarts. Keep this folder writable.
+
+The previous executable is saved as `Orbit.exe.previous`. If Orbit fails to restart, close it and restore that file as `Orbit.exe`. Export your profile before rolling back, since older versions may not understand newer settings or include the updater.
+
 ## Profiles and local files
 
 In **Settings → Controller profile**, select **Export profile** to save your mappings, Shift Layer, macros, wheel, overlays, themes, and input settings as JSON.
@@ -159,6 +167,7 @@ Orbit reads files from its **working directory**. If you see different settings 
 | --- | --- |
 | `settings.json` | Active configuration. The app creates this file on first launch if needed |
 | `battery-history.json` | Battery source, connected time, calibration, and notification preferences. Saved automatically outside exported profiles |
+| `update-channel.txt` | Stable or Beta preference, stored separately from profiles |
 
 ## Build from source
 

@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod icon;
+mod updater;
+static RESTART: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 mod battery;
 mod keyboard;
 mod button_renderer;
@@ -140,6 +142,9 @@ fn main() {
     let _ = battery_writer.join();
     let _ = hover_handle.join();
     let _ = sim_handle.join();
+    if let Some(path) = RESTART.get() {
+        let _ = std::process::Command::new(path).args(std::env::args_os().skip(1)).spawn();
+    }
 }
 
 /// Generates dummy controller telemetry when no physical controller is connected (or when
