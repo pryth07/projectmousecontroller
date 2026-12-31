@@ -259,7 +259,7 @@ fn create_backdrop() -> windows::core::Result<HWND> {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
             windows::core::w!("STATIC"),
-            windows::core::w!("Xbox Mouse Backdrop"),
+            windows::core::w!("Orbit Backdrop"),
             WS_POPUP,
             0,
             0,

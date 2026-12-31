@@ -97,6 +97,7 @@ pub struct MainApp {
     active_tab: NavTab,
     profiles: profiles::Profiles,
     theme_editor: Option<appearance::ThemeEditor>,
+    logo: Option<egui::TextureHandle>,
     keyboard_tab: bool,
     edit_shift: bool,
     selected_target: EditorTarget,
@@ -163,6 +164,7 @@ impl MainApp {
         let mut app = Self {
             profiles: Default::default(),
             theme_editor: None,
+            logo: None,
             keyboard_tab:false,
             edit_shift: false,
             settings,
@@ -199,9 +201,15 @@ impl MainApp {
         app
     }
 
+    fn icon() -> egui::IconData {
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/orbit.png"))
+            .expect("Invalid Orbit icon")
+    }
+
     pub fn native_options() -> eframe::NativeOptions {
         let viewport = ViewportBuilder::default()
-            .with_title("Xbox Mouse Controller Studio")
+            .with_icon(Self::icon())
+            .with_title(crate::APP_NAME)
             .with_transparent(true)
             .with_decorations(false)
             .with_resizable(true)
@@ -343,7 +351,7 @@ impl eframe::App for MainApp {
 
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if !is_maximized {
-            crate::win_input::apply_window_colorkey_win32("Xbox Mouse Controller Studio");
+            crate::win_input::apply_window_colorkey_win32(crate::APP_NAME);
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
@@ -386,7 +394,7 @@ impl eframe::App for MainApp {
                 self.render_shell(ui, &overlay_snapshot, is_maximized);
             });
 
-        // Drive autonomous deferred viewports (stay active even when Studio is minimized).
+        // Drive autonomous deferred viewports (stay active even when Orbit is minimized).
         let overlay_cfg = self.settings.overlay.clone();
         self.overlay_renderer
             .show_secondary_viewports(ctx, &overlay_cfg, self.settings.palette());

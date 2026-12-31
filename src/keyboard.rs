@@ -320,7 +320,7 @@ impl Keyboard {
     }
 }
 pub fn viewport(ctx: &egui::Context, state: SharedOverlayState, pal: Palette, opt: Options) {
-    const TITLE: &str = "Xbox Mouse Typing Panel";
+    const TITLE: &str = "Orbit Typing Panel";
     let id = ViewportId::from_hash_of("controller_keyboard");
     let open = state.read().is_ok_and(|s| s.keyboard.is_some());
     #[cfg(windows)]

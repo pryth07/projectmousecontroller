@@ -1,14 +1,25 @@
 [package]
-name = "projectmousecontroller"
+name = "orbit"
 version = "0.1.0"
 edition = "2021"
-description = "Xbox controller to Windows mouse/macro mapper with transparent eframe/egui HUD overlay"
+
+description = "Control your Windows desktop with an XInput gamepad"
+repository = "https://github.com/pryth07/projectmousecontroller"
+
+[[bin]]
+name = "Orbit"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dependencies]
+image = { version = "0.25", default-features = false }
 eframe = "0.33.3"
 egui = "0.33.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+resvg = { version = "0.45", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std"] }

@@ -53,7 +53,7 @@ use crate::controller::SharedSettings;
 use crate::overlay_state::{OverlayState, SharedOverlayState, XboxButton};
 use crate::win_input;
 
-pub const HUD_WINDOW_TITLE: &str = "Xbox Controller HUD Overlay";
+pub const HUD_WINDOW_TITLE: &str = "Orbit Controller HUD";
 pub const HOVER_WINDOW_TITLE: &str = "Cursor Link Prompt Overlay";
 
 struct HudAnimState {
@@ -350,7 +350,7 @@ impl OverlayRenderer {
 
     fn show_radial(&self, ctx: &egui::Context, colors: crate::main_app::Palette) {
         crate::battery::notification(ctx,self.shared_state.clone(),colors);
-        let title = "Xbox Mouse Radial Menu";
+        let title = "Orbit Radial Menu";
         let id = ViewportId::from_hash_of("radial_menu");
         let percent = self.shared_state.read().ok()
             .and_then(|s| s.wheel.as_ref().map(|w| w.size_percent));

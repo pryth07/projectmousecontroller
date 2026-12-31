@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254">
+  <defs>
+    <linearGradient id="orbit" gradientUnits="userSpaceOnUse" x1="28" y1="536" x2="1224" y2="756">
+      <stop stop-color="#ff27fa"/><stop offset=".29" stop-color="#ff359e"/><stop offset=".57" stop-color="#ff647f"/><stop offset=".8" stop-color="#ff8878"/><stop offset="1" stop-color="#ffbf61"/>
+    </linearGradient>
+    <linearGradient id="shaft" gradientUnits="userSpaceOnUse" x1="436" y1="593" x2="765" y2="739">
+      <stop stop-color="#e19cff"/><stop offset=".016" stop-color="#a678bf"/><stop offset=".05" stop-color="#624e72"/>
+      <stop offset=".12" stop-color="#40364c"/><stop offset=".3" stop-color="#201b26"/><stop offset=".52" stop-color="#100f15"/>
+      <stop offset=".8" stop-color="#07070a"/><stop offset=".94" stop-color="#201b2b"/><stop offset="1" stop-color="#805c94"/>
+    </linearGradient>
+    <linearGradient id="shadow" gradientUnits="userSpaceOnUse" x1="652" y1="553" x2="567" y2="747">
+      <stop stop-color="#040308" stop-opacity=".86"/><stop offset=".68" stop-color="#040308" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="foot" gradientUnits="userSpaceOnUse" gradientTransform="translate(529 862) rotate(20) scale(423 159)" r="1" cx="0" cy="0">
+      <stop stop-color="#08080b"/><stop offset=".54" stop-color="#231f2c"/><stop offset=".86" stop-color="#463c51"/><stop offset=".97" stop-color="#685577"/><stop offset="1" stop-color="#c484e8"/>
+    </radialGradient>
+    <linearGradient id="sole" gradientUnits="userSpaceOnUse" x1="552" y1="811" x2="482" y2="1017">
+      <stop stop-color="#06050a" stop-opacity="0"/><stop offset=".8" stop-color="#07070a" stop-opacity=".92"/><stop offset="1" stop-color="#09080b"/>
+    </linearGradient>
+    <radialGradient id="rubber" gradientUnits="userSpaceOnUse" gradientTransform="translate(728 387) rotate(31) scale(405 210)" cx="0" cy="0" r="1">
+      <stop stop-color="#0a090e"/><stop offset=".48" stop-color="#09080c"/><stop offset=".68" stop-color="#433a50"/>
+      <stop offset=".76" stop-color="#292531"/><stop offset=".9" stop-color="#100e15"/><stop offset=".96" stop-color="#201b2b"/><stop offset="1" stop-color="#746386"/>
+    </radialGradient>
+    <linearGradient id="sheen" gradientUnits="userSpaceOnUse" x1="780" y1="207" x2="593" y2="527">
+      <stop stop-color="#dac5f7" stop-opacity=".21"/><stop offset=".2" stop-color="#917aa6" stop-opacity=".1"/>
+      <stop offset=".55" stop-color="#393140" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".55"/>
+    </linearGradient>
+    <linearGradient id="cup" gradientUnits="userSpaceOnUse" x1="751" y1="245" x2="751" y2="471">
+      <stop stop-color="#040407"/><stop offset=".32" stop-color="#0d0c11"/><stop offset=".6" stop-color="#1b1921"/><stop offset=".93" stop-color="#383244"/><stop offset="1" stop-color="#4a4157"/>
+    </linearGradient>
+    <linearGradient id="lip" gradientUnits="userSpaceOnUse" x1="751" y1="245" x2="751" y2="464">
+      <stop stop-color="#684176"/><stop offset=".45" stop-color="#a454c4"/><stop offset="1" stop-color="#e197ff"/>
+    </linearGradient>
+    <path id="base" d="M146 781C160 715 266 684 387 727L738 807C835 857 957 993 904 1059C845 1137 542 1054 364 973C218 906 132 840 146 781Z"/>
+    <path id="stem" d="M490 474L803 637L739 808Q580 813 377 730Z"/>
+    <path id="cap" d="M388 195C490 36 736 131 873 217C1010 303 1143 474 1071 599C1007 711 742 655 552 527C386 415 327 293 388 195Z"/>
+    <clipPath id="around"><path d="M0 0H490V473L419 632L760 739L803 636V0H1254V1254H0Z"/></clipPath>
+  </defs>
+  <g xmlns:xlink="http://www.w3.org/1999/xlink">
+    <use xlink:href="#base" fill="url(#foot)"/>
+    <use xlink:href="#base" fill="url(#sole)" stroke="#d87bff" stroke-width="8"/>
+    <use xlink:href="#stem" fill="url(#shaft)"/>
+    <use xlink:href="#stem" fill="url(#shadow)"/>
+    <path clip-path="url(#around)" fill="url(#orbit)" opacity=".84" fill-rule="evenodd" d="M23 566C46 451 367 412 714 468S1243 651 1227 741C1206 861 899 897 557 842S4 673 23 566Z M235 598C248 526 400 486 666 530S1023 636 1008 707C993 784 786 814 589 779S221 675 235 598Z"/>
+    <use xlink:href="#cap" fill="url(#rubber)"/>
+    <use xlink:href="#cap" fill="url(#sheen)" stroke="#dc85fa" stroke-width="6"/>
+    <ellipse cx="751" cy="357" rx="291" ry="112" transform="rotate(31 751 357)" fill="url(#cup)" stroke="url(#lip)" stroke-width="4.5"/>
+  </g>
+</svg>

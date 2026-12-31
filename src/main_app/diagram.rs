@@ -221,10 +221,12 @@ impl MainApp {
         ];
 
         let dpad_center = p(-33.0, 1.0);
-        shaded_disc(&painter, dpad_center, 19.0 * scale, 40, 168);
-        painter.circle_stroke(
+        shaded_disc(
+            &painter,
             dpad_center,
             19.0 * scale,
+            40,
+            168,
             Stroke::new(1.5 * scale, well_dark),
         );
         painter.rect_filled(
@@ -274,22 +276,31 @@ impl MainApp {
                         Vec2::new(21.0, 16.0) * scale,
                         Color32::from_black_alpha(17),
                     ));
-                    shaded_disc(&painter, center, r, 89, 26);
-                    painter.circle_stroke(center, r, Stroke::new(1.3 * scale, well_dark));
+                    shaded_disc(
+                        &painter,
+                        center,
+                        r,
+                        89,
+                        26,
+                        Stroke::new(1.3 * scale, well_dark),
+                    );
                     let axis = if btn == XboxButton::LS {
                         snapshot.left_stick
                     } else {
                         snapshot.right_stick
                     };
                     let cap_center = center + Vec2::new(axis[0], -axis[1]) * (r * 0.34);
-                    if is_pressed || is_hovered {
-                        painter.circle_filled(cap_center, r * 0.74, Color32::WHITE);
+                    let (top, bottom) = if is_pressed || is_hovered {
+                        (255, 255)
                     } else {
-                        shaded_disc(&painter, cap_center, r * 0.76, 29, 108);
-                    }
-                    painter.circle_stroke(
+                        (29, 108)
+                    };
+                    shaded_disc(
+                        &painter,
                         cap_center,
                         r * 0.76,
+                        top,
+                        bottom,
                         Stroke::new(1.6 * scale, well_dark),
                     );
                     painter.circle_stroke(
@@ -378,11 +389,10 @@ impl MainApp {
                         Color32::from_black_alpha(45),
                     );
                     if is_selected || is_pressed || is_hovered || is_warned {
-                        painter.circle_filled(center, r, fill);
+                        painter.circle(center, r, fill, Stroke::new(scale, stroke_col));
                     } else {
-                        shaded_disc(&painter, center, r, 94, 5);
+                        shaded_disc(&painter, center, r, 94, 5, Stroke::new(scale, stroke_col));
                     }
-                    painter.circle_stroke(center, r, Stroke::new(scale, stroke_col));
                     painter.text(
                         center + Vec2::new(0.0, 0.4),
                         Align2::CENTER_CENTER,
@@ -454,15 +464,43 @@ fn sample_cubic_bezier(
     }
 }
 
-/// Interpolate the lighting across a circular face without layered rings.
-fn shaded_disc(painter: &egui::Painter, center: Pos2, radius: f32, top: u8, bottom: u8) {
+/// Share vertices across the face and rim so the shell cannot show through.
+/// Fade the outside edge over one physical pixel at any display scale.
+fn shaded_disc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    top: u8,
+    bottom: u8,
+    rim: Stroke,
+) {
+    let pixel = 1.0 / painter.ctx().pixels_per_point();
+    let segments = (radius / pixel * 2.0).ceil().clamp(32., 128.) as u32;
+    let half = rim.width.max(pixel) * 0.5;
+    let face = radius - half;
     let mut mesh = egui::epaint::Mesh::default();
-    for i in 0..32 {
-        let dir = Vec2::angled(std::f32::consts::TAU * i as f32 / 32.0);
+    mesh.colored_vertex(center, Color32::from_gray(top.midpoint(bottom)));
+    for i in 0..segments {
+        let dir = Vec2::angled(std::f32::consts::TAU * i as f32 / segments as f32);
         let gray = egui::lerp(top as f32..=bottom as f32, (dir.y + 1.0) * 0.5);
-        mesh.colored_vertex(center + dir * radius, Color32::from_gray(gray as u8));
-        if i >= 2 {
-            mesh.add_triangle(0, i - 1, i);
+        mesh.colored_vertex(
+            center + dir * (face - pixel * 0.5),
+            Color32::from_gray(gray as u8),
+        );
+        mesh.colored_vertex(center + dir * (face + pixel * 0.5), rim.color);
+        mesh.colored_vertex(center + dir * (radius + half - pixel * 0.5), rim.color);
+        mesh.colored_vertex(
+            center + dir * (radius + half + pixel * 0.5),
+            Color32::TRANSPARENT,
+        );
+    }
+    for i in 0..segments {
+        let a = 1 + i * 4;
+        let b = 1 + (i + 1) % segments * 4;
+        mesh.add_triangle(0, a, b);
+        for j in 0..3 {
+            mesh.add_triangle(a + j, a + j + 1, b + j);
+            mesh.add_triangle(b + j, a + j + 1, b + j + 1);
         }
     }
     painter.add(Shape::mesh(mesh));

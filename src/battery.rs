@@ -239,7 +239,7 @@ pub fn notification(
 ) {
     use crate::win_input;
     use egui::{Align2, FontId, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
-    const TITLE: &str = "Xbox Mouse Battery Alert";
+    const TITLE: &str = "Orbit Battery Alert";
     let id = ViewportId::from_hash_of("low_battery_alert");
     let alert = shared.read().ok().and_then(|s| s.power.alert());
     if alert.is_none() {

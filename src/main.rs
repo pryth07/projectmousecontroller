@@ -1,3 +1,4 @@
+mod icon;
 mod battery;
 mod keyboard;
 mod button_renderer;
@@ -21,6 +22,8 @@ use input_mapper::InputMapper;
 use main_app::MainApp;
 use overlay_app::OverlayApp;
 use overlay_state::{OverlayState, SharedOverlayState, SpeedMode, XboxButton};
+
+const APP_NAME: &str = "Orbit";
 
 fn main() {
     if win_input::warn_if_already_running() {
@@ -92,7 +95,7 @@ fn main() {
         let options = OverlayApp::native_options(&overlay_cfg);
         let state_clone = Arc::clone(&overlay_state);
         if let Err(err) = eframe::run_native(
-            "XboxMouseOverlay",
+            "Orbit Overlay",
             options,
             Box::new(move |cc| {
                 button_renderer::configure_gta6_fonts(&cc.egui_ctx);
@@ -111,7 +114,7 @@ fn main() {
         let dfh = Arc::clone(&demo_force_hover);
 
         if let Err(err) = eframe::run_native(
-            "XboxMouseControllerStudio",
+            APP_NAME,
             options,
             Box::new(move |cc| {
                 button_renderer::configure_gta6_fonts(&cc.egui_ctx);

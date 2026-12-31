@@ -3,7 +3,7 @@ use super::*;
 impl MainApp {
     pub(super) fn render_appearance(&mut self, ui: &mut egui::Ui) {
         ui.heading("Appearance");
-        ui.label("Choose a theme for Studio. The analog wheel follows this theme. The main HUD keeps its own colors.");
+        ui.label("Choose a theme for Orbit. The analog wheel follows this theme. The main HUD keeps its own colors.");
 
         if let Some(mut editor) = self.theme_editor.take() {
             match editor.show(ui, &self.settings) {

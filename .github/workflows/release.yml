@@ -1,0 +1,52 @@
+name: Build Orbit release draft
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orbit-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.event.created && !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Select stable Rust for Windows x64
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+
+      - name: Test
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked
+
+      - name: Build release executable
+        run: cargo +stable-x86_64-pc-windows-msvc build --release --locked --bin Orbit
+
+      - name: Package portable app
+        run: |
+          $folder = New-Item -ItemType Directory -Path 'target/portable' -Force
+          Copy-Item -LiteralPath 'target/release/Orbit.exe', 'README.md' -Destination $folder
+          New-Item -ItemType Directory -Path "$folder/assets" -Force | Out-Null
+          Copy-Item -LiteralPath 'assets/orbit-logo.svg' -Destination "$folder/assets"
+          $archive = "target/Orbit-$env:GITHUB_REF_NAME-windows-x64.zip"
+          Compress-Archive -LiteralPath "$folder/Orbit.exe", "$folder/README.md", "$folder/assets" -DestinationPath $archive -Force
+
+      # Publication is a separate, manual decision by the maintainer.
+      - name: Upload ZIP and generated notes to a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag "target/Orbit-$tag-windows-x64.zip" --repo $env:GITHUB_REPOSITORY --verify-tag --draft --generate-notes --title "Orbit $tag"

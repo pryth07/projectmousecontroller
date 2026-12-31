@@ -51,12 +51,28 @@ impl MainApp {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
         let p = ui.painter().clone();
-        scenery::mark(&p, title + Vec2::X * 14., colors);
+        let pixels = (36.0 * ui.ctx().pixels_per_point()).round().max(1.) as u32;
+        if self
+            .logo
+            .as_ref()
+            .is_some_and(|logo| logo.size()[0] != pixels as usize)
+        {
+            self.logo = None;
+        }
+        let logo = self.logo.get_or_insert_with(|| {
+            let scaled = crate::icon::raster(pixels);
+            let image = egui::ColorImage::from_rgba_premultiplied([pixels as usize; 2], &scaled);
+            ui.ctx()
+                .load_texture("orbit-logo", image, egui::TextureOptions::LINEAR)
+        });
+        let logo_rect = Rect::from_center_size(title + Vec2::X * 17., Vec2::splat(36.));
+        egui::Image::new((logo.id(), logo_rect.size()))
+            .paint_at(ui, logo_rect);
         p.text(
-            title + Vec2::X * 39.,
+            title + Vec2::X * 45.,
             Align2::LEFT_CENTER,
-            "Xbox Mouse Studio",
-            FontId::proportional(16.),
+            crate::APP_NAME,
+            FontId::proportional(21.),
             colors.text,
         );
         for i in 0..3 {
@@ -109,7 +125,7 @@ impl MainApp {
         let nav_c = if compact {
             Pos2::new(bounds.center().x, head.bottom() - 25.)
         } else {
-            Pos2::new(bounds.center().x + 48., title.y)
+            Pos2::new(bounds.center().x, title.y)
         };
         let track = Rect::from_center_size(nav_c, Vec2::new(nav_w, 41.));
         p.rect(
@@ -223,7 +239,7 @@ impl MainApp {
                 if self.settings.wireless_dongle {
                     "Wireless 2.4 GHz"
                 } else {
-                    "Xbox connected"
+                    "Connected"
                 },
                 if self.settings.theme == StudioTheme::Monochrome {
                     colors.text

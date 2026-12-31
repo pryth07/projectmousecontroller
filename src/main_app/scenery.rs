@@ -2,18 +2,6 @@ use super::theme::mix;
 use super::*;
 use egui::Painter;
 
-pub fn mark(p: &Painter, c: Pos2, pal: Palette) {
-    for i in 0..7 {
-        let dy = i as f32 * 4. - 12.;
-        let dx = (196. - dy * dy).sqrt();
-        p.rect_filled(
-            Rect::from_center_size(c + Vec2::Y * dy, Vec2::new(2. * dx, 3.)),
-            2,
-            mix(pal.sky[3], pal.accent, i as f32 / 6.),
-        );
-    }
-}
-
 fn palm(p: &Painter, base: Pos2, h: f32, side: f32, color: Color32) {
     let crown = base + Vec2::new(0.12 * side, -1.) * h;
     let trunk = |t: f32| base.lerp(crown, t) - Vec2::X * (side * h * 0.13 * t * (1. - t));

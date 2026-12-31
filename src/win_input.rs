@@ -245,15 +245,15 @@ pub fn move_window_by_delta_win32(title: &str, dx_px: i32, dy_px: i32) -> Option
     }
 }
 
-/// Checks if another Studio/Overlay window already exists; warns user to prevent double inputs.
+/// Checks if another Orbit window already exists; warns user to prevent double inputs.
 pub fn warn_if_already_running() -> bool {
     #[cfg(windows)]
     unsafe {
-        for title in ["Xbox Mouse Controller Studio", "Xbox Controller HUD Overlay"] {
+        for title in [crate::APP_NAME, crate::overlay_app::HUD_WINDOW_TITLE, "Xbox Mouse Controller Studio", "Xbox Controller HUD Overlay"] {
             let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
             if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())) {
                 if !hwnd.is_invalid() {
-                    let msg: Vec<u16> = "Xbox Mouse Controller Studio is already running.\nClose the existing instance first to avoid double inputs."
+                    let msg: Vec<u16> = "Orbit is already running.\nClose the existing instance first to avoid double inputs."
                         .encode_utf16()
                         .chain(std::iter::once(0))
                         .collect();
