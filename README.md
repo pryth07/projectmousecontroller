@@ -3,6 +3,12 @@
   <h1>Orbit</h1>
   <p><strong>Control your Windows desktop with a gamepad.</strong></p>
   <p>
+    <a href="https://github.com/pryth07/projectmousecontroller/releases"><img alt="Download Orbit for Windows x64" src="https://img.shields.io/badge/Download_Orbit-Windows_x64-ff918c?style=for-the-badge&amp;labelColor=433777&amp;logo=github&amp;logoColor=white"></a>
+  </p>
+  <p>Choose the Windows x64 ZIP under <strong>Assets</strong> in the newest release.</p>
+  <p>
+    <a href="https://github.com/pryth07/projectmousecontroller/releases"><img alt="Latest version including pre-releases" src="https://img.shields.io/github/v/release/pryth07/projectmousecontroller?include_prereleases&amp;sort=date&amp;label=version&amp;style=flat-square&amp;color=b9559b"></a>
+    <a href="https://github.com/pryth07/projectmousecontroller/releases"><img alt="Total downloads" src="https://img.shields.io/github/downloads/pryth07/projectmousecontroller/total?style=flat-square&amp;color=ff918c"></a>
     <img alt="Platform Windows" src="https://img.shields.io/badge/Windows-XInput-433777?style=flat-square">
     <img alt="Built with Rust" src="https://img.shields.io/badge/Rust-2021-ff918c?style=flat-square&amp;logo=rust">
     <img alt="UI powered by egui" src="https://img.shields.io/badge/UI-egui-b9559b?style=flat-square">
