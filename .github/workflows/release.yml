@@ -1,9 +1,10 @@
-name: Build Orbit release draft
+name: Build Orbit release
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta'
 
 permissions:
   contents: write
@@ -43,10 +44,16 @@ jobs:
           $archive = "target/Orbit-$env:GITHUB_REF_NAME-windows-x64.zip"
           Compress-Archive -LiteralPath "$folder/Orbit.exe", "$folder/README.md", "$folder/assets" -DestinationPath $archive -Force
 
-      # Publication is a separate, manual decision by the maintainer.
-      - name: Upload ZIP and generated notes to a draft
+      - name: Upload Windows ZIP and release notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release create $tag "target/Orbit-$tag-windows-x64.zip" --repo $env:GITHUB_REPOSITORY --verify-tag --draft --generate-notes --title "Orbit $tag"
+          # Only the first beta is approved for publication.
+          $options = @('--draft', '--generate-notes')
+          if ($tag -eq 'v0.1.0-beta') {
+            $options = @('--prerelease', '--notes-file', '.github/releases/v0.1.0-beta.md')
+          } elseif ($tag.EndsWith('-beta')) {
+            $options += '--prerelease'
+          }
+          gh release create $tag "target/Orbit-$tag-windows-x64.zip" --repo $env:GITHUB_REPOSITORY --verify-tag --title "Orbit $tag" @options

@@ -10,11 +10,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Orbit"
-            VALUE "FileVersion", "0.1.0"
+            VALUE "FileVersion", "0.1.0-beta"
             VALUE "InternalName", "Orbit"
             VALUE "OriginalFilename", "Orbit.exe"
             VALUE "ProductName", "Orbit"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "ProductVersion", "0.1.0-beta"
         END
     END
     BLOCK "VarFileInfo"
