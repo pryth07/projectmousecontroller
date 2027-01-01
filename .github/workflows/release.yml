@@ -40,7 +40,7 @@ jobs:
           $folder = New-Item -ItemType Directory -Path 'target/portable' -Force
           Copy-Item -LiteralPath 'target/release/Orbit.exe', 'README.md' -Destination $folder
           New-Item -ItemType Directory -Path "$folder/assets" -Force | Out-Null
-          Copy-Item -LiteralPath 'assets/orbit-logo.svg' -Destination "$folder/assets"
+          Copy-Item -LiteralPath 'assets/orbit-logo.png' -Destination "$folder/assets"
           $archive = "target/Orbit-$env:GITHUB_REF_NAME-windows-x64.zip"
           Compress-Archive -LiteralPath "$folder/Orbit.exe", "$folder/README.md", "$folder/assets" -DestinationPath $archive -Force
 
@@ -49,10 +49,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          # Only the first beta is approved for publication.
+          # Keep unapproved versions in draft.
           $options = @('--draft', '--generate-notes')
-          if ($tag -eq 'v0.1.0-beta') {
-            $options = @('--prerelease', '--notes-file', '.github/releases/v0.1.0-beta.md')
+          if ($tag -in @('v0.1.0-beta', 'v0.1.1-beta')) {
+            $options = @('--prerelease', '--notes-file', ".github/releases/$tag.md")
           } elseif ($tag.EndsWith('-beta')) {
             $options += '--prerelease'
           }

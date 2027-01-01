@@ -1,11 +1,11 @@
 <div align="center">
-  <img src="assets/orbit-logo.png" width="116" height="116" alt="Orbit logo">
+  <img src="assets/orbit-logo.png" width="136" height="136" alt="Orbit logo">
   <h1>Orbit</h1>
   <p><strong>Control your Windows desktop with a gamepad.</strong></p>
   <p>
     <a href="https://github.com/pryth07/projectmousecontroller/releases"><img alt="Download Orbit for Windows x64" src="https://img.shields.io/badge/Download_Orbit-Windows_x64-ff918c?style=for-the-badge&amp;labelColor=433777&amp;logo=github&amp;logoColor=white"></a>
   </p>
-  <p>Choose the Windows x64 ZIP under <strong>Assets</strong> in the newest release.</p>
+  <p><a href="https://github.com/pryth07/projectmousecontroller/releases/tag/v0.1.1-beta">What’s new in v0.1.1-beta</a> · Download the Windows x64 ZIP under <strong>Assets</strong>.</p>
   <p>
     <a href="https://github.com/pryth07/projectmousecontroller/releases"><img alt="Latest version including pre-releases" src="https://img.shields.io/github/v/release/pryth07/projectmousecontroller?include_prereleases&amp;sort=date&amp;label=version&amp;style=flat-square&amp;color=b9559b"></a>
     <a href="https://github.com/pryth07/projectmousecontroller/releases"><img alt="Total downloads" src="https://img.shields.io/github/downloads/pryth07/projectmousecontroller/total?style=flat-square&amp;color=ff918c"></a>
@@ -28,6 +28,8 @@ Move the pointer with the left stick, scroll with the right, and hold **LB + RB*
 
 | | What you can do |
 | --- | --- |
+| [Game detection](#game-detection) | Pause desktop controls when you focus a game and manage exceptions per game. |
+| [Windows integration](#system-tray-and-startup) | Keep Orbit running in the tray or start it when you sign in. |
 | [Button mapping](#customize-your-controls) | Assign mouse clicks, shortcuts, and macros. Hold a Shift button to access a second set of actions. |
 | [Radial menu](#radial-menu) | Choose from eight actions with the right stick or use a three-button shortcut. |
 | [Virtual keyboard](#virtual-keyboard) | Type into the focused app with the D-pad or left stick. Hold Backspace to repeat. |
@@ -38,10 +40,12 @@ Move the pointer with the left stick, scroll with the right, and hold **LB + RB*
 ## Quick start
 
 1. Connect a controller that Windows recognizes as an XInput device.
-2. Launch `Orbit.exe`. If you downloaded the source code, [build the app first](#build-from-source).
+2. Extract the ZIP to a writable folder and launch `Orbit.exe`. Follow the setup wizard or skip it to explore on your own. If you downloaded the source code, [build the app first](#build-from-source).
 3. Open **Controls** and press a few buttons. Check the connection status at the bottom of the window. **Simulation** means the preview is showing sample input.
 4. Select a button on the controller diagram, choose an action, and click the corresponding **Apply** button.
 5. Click **Save settings**. You can minimize the main window and keep using your mappings and overlays.
+
+To revisit the tutorial, open **Settings → Replay setup wizard**. To replay just the 3D intro, choose **Settings → Back in Orbit → Play**.
 
 To try the default controls, open a web page. Hold **RT** for finer pointer control, press **A** to open a link, then press **B** to go back.
 
@@ -137,7 +141,7 @@ In **Overlay → Virtual keyboard**, adjust the size, vertical position, backgro
 
 **Appearance → Interface size** defaults to **Auto**, which adjusts the main UI as you resize or maximize Orbit. Choose **90%**, **100%**, **115%**, **130%**, or **150%** for a fixed scale, then click **Save settings**. Orbit temporarily limits larger presets in small windows to keep navigation accessible. Overlay sizes are independent.
 
-Use **Overlay → Controller HUD** to position the button list and customize the prompt that appears when the pointer hovers over a link.
+Use **Overlay → Controller HUD** to position the button list and customize the prompt that appears when the pointer hovers over a link. The HUD sits above the taskbar by default. Set the horizontal position to **0%** and the vertical position to **100%** to place it in the bottom-left corner over the taskbar. The HUD and link prompt have independent size and background opacity controls.
 
 | HUD mode | What you see |
 | --- | --- |

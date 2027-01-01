@@ -1,8 +1,8 @@
 1 ICON "assets/orbit.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,1,1,0
+PRODUCTVERSION 0,1,1,0
 FILETYPE 1
 BEGIN
     BLOCK "StringFileInfo"
@@ -10,11 +10,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Orbit"
-            VALUE "FileVersion", "0.1.0-beta"
+            VALUE "FileVersion", "0.1.1-beta"
             VALUE "InternalName", "Orbit"
             VALUE "OriginalFilename", "Orbit.exe"
             VALUE "ProductName", "Orbit"
-            VALUE "ProductVersion", "0.1.0-beta"
+            VALUE "ProductVersion", "0.1.1-beta"
         END
     END
     BLOCK "VarFileInfo"
