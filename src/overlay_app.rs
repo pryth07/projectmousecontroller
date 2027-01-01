@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::button_renderer::{
-    configure_gta6_fonts, draw_condensed_text, draw_dpad_cluster_styled, draw_xbox_button,
+    configure_gta6_fonts, layout_condensed_label, draw_dpad_cluster_styled, draw_xbox_button,
     lerp_color_alpha, with_alpha, ButtonDrawParams, COLOR_ACCENT_AMBER, COLOR_BASE_WHITE,
     COLOR_DETAIL_DARK, COLOR_PLUM_BORDER, COLOR_PLUM_SURFACE, COLOR_PRESSED_GRAY,
     COLOR_TEXT_MUTED, COLOR_TEXT_WHITE,
@@ -38,10 +38,11 @@ fn visible_combos(state: &OverlayState, mode: HudMode)
 }
 
 fn show_hud(state: &OverlayState, cfg: &OverlaySettings) -> bool {
+    if crate::main_app::welcome::ACTIVE.load(std::sync::atomic::Ordering::Relaxed) { return false; }
     if state.overlay_drag_unlocked {
         return true;
     }
-    state.visible && match cfg.hud_mode {
+    !crate::games::HIDE.load(std::sync::atomic::Ordering::Relaxed) && state.visible && match cfg.hud_mode {
         HudMode::AutoHide => state.last_input.elapsed().as_secs_f32() < cfg.idle_seconds.clamp(1.0, 30.0),
         HudMode::OnDemand => state.button_state(cfg.demand_button).is_pressed,
         HudMode::Compact => XboxButton::ALL.iter().any(|&btn| state.button_state(btn).is_pressed)
@@ -55,6 +56,10 @@ use crate::win_input;
 
 pub const HUD_WINDOW_TITLE: &str = "Orbit Controller HUD";
 pub const HOVER_WINDOW_TITLE: &str = "Cursor Link Prompt Overlay";
+
+pub(crate) fn hover_viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("xbox_cursor_hover_overlay_viewport")
+}
 
 struct HudAnimState {
     press_anims: HashMap<XboxButton, f32>,
@@ -91,7 +96,7 @@ impl HudAnimState {
             .clamp(0.001, 0.05);
         self.last_frame_time = now;
 
-        let snapshot = shared_state.read().ok()?.clone();
+        let snapshot = shared_state.write().ok()?.hud_snapshot();
         let mut is_animating = snapshot.revision != self.last_revision;
         self.last_revision = snapshot.revision;
 
@@ -248,10 +253,6 @@ impl OverlayRenderer {
 
     pub fn live_hud_size(settings: &OverlaySettings, state: &OverlayState) -> Vec2 {
         let mode = settings.hud_mode;
-        if !matches!(mode, HudMode::Adaptive | HudMode::Compact) {
-            return Self::compute_hud_size(settings, state.combos.len());
-        }
-
         let scale = settings.hud_scale.clamp(0.55, 1.50);
         let rows = XboxButton::ALL.into_iter()
             .filter(|btn| !DPAD.contains(btn) && show_button(state, mode, *btn))
@@ -259,22 +260,11 @@ impl OverlayRenderer {
         let has_dpad = DPAD.into_iter().any(|btn| show_button(state, mode, btn));
         let combos = visible_combos(state, mode).count();
         // Top and bottom insets, header, then only the rows painted below it.
-        let height = 8.0 + 41.0 + 6.0 + rows as f32 * 28.0
+        let height = 8.0 + HUD_HEADER_HEIGHT + 6.0 + rows as f32 * 28.0
             + if has_dpad { 30.0 } else { 0.0 }
             + if combos > 0 { 11.0 + combos as f32 * 24.0 } else { 0.0 }
             + 8.0;
         Vec2::new((260.0 * scale).round(), (height * scale).round())
-    }
-
-    /// Computes scaled logical size of the Main HUD overlay from `hud_scale` & combo count.
-    pub fn compute_hud_size(settings: &OverlaySettings, combo_count: usize) -> Vec2 {
-        let s = settings.hud_scale.clamp(0.55, 1.50);
-        let base_h = 468.0 + if combo_count > 0 {
-            16.0 + combo_count as f32 * 24.0
-        } else {
-            0.0
-        };
-        Vec2::new((260.0 * s).round(), (base_h * s).round())
     }
 
     /// Computes scaled logical size of the clickable-link pop-up from `hover_scale`.
@@ -307,6 +297,30 @@ impl OverlayRenderer {
         Pos2::new((left + margin + hx).round(), (top + margin + vy).round())
     }
 
+    fn screen_travel(size: Vec2, ppp: f32) -> Vec2 {
+        let [w, h] = win_input::primary_screen_size();
+        (Vec2::new(w as f32, h as f32) / ppp.max(1.0) - size).max(Vec2::ZERO)
+    }
+
+    fn hud_position(cfg: &OverlaySettings, size: Vec2, ppp: f32) -> Pos2 {
+        if cfg.hud_use_work_area {
+            return Self::compute_overlay_position(cfg.horizontal_pos, cfg.vertical_pos, size, ppp);
+        }
+        let travel = Self::screen_travel(size, ppp);
+        Pos2::new(
+            (travel.x * (cfg.horizontal_pos.clamp(0., 100.) / 100.)).round(),
+            (travel.y * (cfg.vertical_pos.clamp(0., 100.) / 100.)).round(),
+        )
+    }
+
+    pub fn hud_vertical_percent(cfg: &OverlaySettings, size: Vec2, ppp: f32) -> f32 {
+        if !cfg.hud_use_work_area {
+            return cfg.vertical_pos;
+        }
+        let y = Self::hud_position(cfg, size, ppp).y;
+        (100. * y / Self::screen_travel(size, ppp).y.max(1.)).clamp(0., 100.)
+    }
+
     /// Converts an overlay window's current screen rect back into `(horizontal_pct, vertical_pct)`.
     fn sync_dragged_position_to_settings(
         title: &str,
@@ -322,6 +336,15 @@ impl OverlayRenderer {
             return;
         };
         let ppp = pixels_per_point.max(1.0);
+        if is_hud {
+            let travel = Self::screen_travel(overlay_size, ppp).max(Vec2::splat(1.));
+            if let Ok(mut guard) = shared.write() {
+                guard.overlay.hud_use_work_area = false;
+                guard.overlay.horizontal_pos = (100. * wx as f32 / ppp / travel.x).clamp(0., 100.);
+                guard.overlay.vertical_pos = (100. * wy as f32 / ppp / travel.y).clamp(0., 100.);
+            }
+            return;
+        }
         let [wl, wt, ww, wh] = win_input::get_work_area();
         let left = wl as f32 / ppp;
         let top = wt as f32 / ppp;
@@ -338,13 +361,8 @@ impl OverlayRenderer {
         let vpct = (((ly - top - margin) / avail_h) * 100.0).clamp(0.0, 100.0).round();
 
         if let Ok(mut guard) = shared.write() {
-            if is_hud {
-                guard.overlay.horizontal_pos = hpct;
-                guard.overlay.vertical_pos = vpct;
-            } else {
-                guard.overlay.hover_horizontal_pos = hpct;
-                guard.overlay.hover_vertical_pos = vpct;
-            }
+            guard.overlay.hover_horizontal_pos = hpct;
+            guard.overlay.hover_vertical_pos = vpct;
         }
     }
 
@@ -364,7 +382,7 @@ impl OverlayRenderer {
         if requested && !visible {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let ppp = ctx.pixels_per_point();
+        let ppp = crate::main_app::desktop_ppp(ctx);
         let [_, _, w, h] = win_input::pointer_work_area(cursor_screen_pos_px().unwrap_or([0, 0]));
         let size = Vec2::splat(wheel_side(percent.unwrap_or(50.0), w.min(h) as f32 / ppp));
         let placement = move |ppp: f32| {
@@ -437,8 +455,8 @@ impl OverlayRenderer {
         ctx: &egui::Context,
         fallback_settings: &OverlaySettings,
     ) {
-        let ppp = ctx.pixels_per_point();
-        let hover_id = ViewportId::from_hash_of("xbox_cursor_hover_overlay_viewport");
+        let ppp = crate::main_app::desktop_ppp(ctx);
+        let hover_id = hover_viewport_id();
         let hover_size = Self::compute_hover_size(fallback_settings);
         let hover_pos = Self::compute_overlay_position(
             fallback_settings.hover_horizontal_pos,
@@ -470,7 +488,9 @@ impl OverlayRenderer {
             .with_resizable(false)
             .with_taskbar(false)
             .with_active(false)
-            .with_visible(hover_should_show)
+            // A hidden native viewport cannot reliably repaint after a resize.
+            // Keep it drawable, with a transparent click-through frame when idle.
+            .with_visible(true)
             .with_position(hover_pos)
             .with_inner_size(hover_size);
 
@@ -509,7 +529,10 @@ impl OverlayRenderer {
 
             let vis_changed = anim.was_visible != Some(should_show);
             let drag_changed = anim.was_drag_unlocked != Some(drag_unlocked);
-            let size_changed = (anim.last_size - desired_size).length_sq() > 0.25;
+            // Check the actual viewport too: native resizing can span several frames.
+            let actual = vp_ctx.viewport_rect().size();
+            let size_changed = anim.last_size != desired_size
+                || (actual - desired_size).abs().max_elem() * ppp > 1.;
             let pos_changed = (anim.last_pos - desired_pos).length_sq() > 0.25;
 
             anim.was_visible = Some(should_show);
@@ -522,21 +545,19 @@ impl OverlayRenderer {
             let press = anim.press_anims.clone();
             drop(anim);
 
-            if vis_changed {
-                vp_ctx.send_viewport_cmd(ViewportCommand::Visible(should_show));
-            }
             if drag_changed {
                 vp_ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(!drag_unlocked));
             }
             if size_changed {
                 vp_ctx.send_viewport_cmd(ViewportCommand::InnerSize(desired_size));
+                vp_ctx.request_repaint_after(Duration::from_millis(16));
             }
             if !drag_unlocked && (pos_changed || vis_changed) {
                 vp_ctx.send_viewport_cmd(ViewportCommand::OuterPosition(desired_pos));
             }
 
             if vis_changed || drag_changed || drag_unlocked {
-                win_input::sync_overlay_window_win32(HOVER_WINDOW_TITLE, should_show, !drag_unlocked);
+                win_input::sync_overlay_window_win32(HOVER_WINDOW_TITLE, true, !drag_unlocked);
             }
 
             if drag_unlocked && vp_ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -566,12 +587,14 @@ impl OverlayRenderer {
                         false,
                     );
                 }
-            }
-
-            if is_animating || drag_unlocked {
-                vp_ctx.request_repaint();
-            } else if should_show {
-                vp_ctx.request_repaint_after(Duration::from_millis(25));
+                if is_animating || drag_unlocked {
+                    vp_ctx.request_repaint();
+                } else {
+                    vp_ctx.request_repaint_after(Duration::from_millis(25));
+                }
+            } else {
+                #[cfg(windows)]
+                win_input::composite_hud(vp_ctx, HOVER_WINDOW_TITLE);
             }
         });
 
@@ -582,18 +605,13 @@ impl OverlayRenderer {
 
     /// Launch/update both autonomous deferred viewports (Main HUD + Link Pop-up).
     pub fn show_secondary_viewports(&mut self, ctx: &egui::Context, settings: &OverlaySettings, colors: crate::main_app::Palette) {
-        let ppp = ctx.pixels_per_point();
+        let ppp = crate::main_app::desktop_ppp(ctx);
         let hud_size = self.shared_state.read()
             .map(|state| Self::live_hud_size(settings, &state))
-            .unwrap_or_else(|_| Self::compute_hud_size(settings, 0));
+            .unwrap_or_else(|_| Self::live_hud_size(settings, &OverlayState::default()));
 
         let hud_id = ViewportId::from_hash_of("xbox_hud_overlay_viewport");
-        let hud_pos = Self::compute_overlay_position(
-            settings.horizontal_pos,
-            settings.vertical_pos,
-            hud_size,
-            ppp,
-        );
+        let hud_pos = Self::hud_position(settings, hud_size, ppp);
         let (initial_visible, drag_unlocked_now) = self
             .shared_state
             .read()
@@ -640,12 +658,7 @@ impl OverlayRenderer {
             let drag_unlocked = snapshot.overlay_drag_unlocked;
             let ppp = vp_ctx.pixels_per_point();
             let desired_size = Self::live_hud_size(&cfg, &snapshot);
-            let desired_pos = Self::compute_overlay_position(
-                cfg.horizontal_pos,
-                cfg.vertical_pos,
-                desired_size,
-                ppp,
-            );
+            let desired_pos = Self::hud_position(&cfg, desired_size, ppp);
 
             let vis_changed = anim.was_visible != Some(should_show);
             let drag_changed = anim.was_drag_unlocked != Some(drag_unlocked);
@@ -741,13 +754,8 @@ impl OverlayApp {
     }
 
     pub fn native_options(settings: &OverlaySettings) -> eframe::NativeOptions {
-        let size = OverlayRenderer::compute_hud_size(settings, 4);
-        let pos = OverlayRenderer::compute_overlay_position(
-            settings.horizontal_pos,
-            settings.vertical_pos,
-            size,
-            1.0,
-        );
+        let size = OverlayRenderer::live_hud_size(settings, &OverlayState::default());
+        let pos = OverlayRenderer::hud_position(settings, size, 1.0);
         let viewport = ViewportBuilder::default()
             .with_title(HUD_WINDOW_TITLE)
             .with_transparent(true)
@@ -785,17 +793,13 @@ impl eframe::App for OverlayApp {
             return;
         };
         let press = anim.press_anims.clone();
-        if matches!(self.settings.hud_mode, HudMode::Adaptive | HudMode::Compact) {
-            let size = OverlayRenderer::live_hud_size(&self.settings, &snapshot);
-            if size != anim.last_size {
-                anim.last_size = size;
-                let pos = OverlayRenderer::compute_overlay_position(
-                    self.settings.horizontal_pos, self.settings.vertical_pos,
-                    size, ctx.pixels_per_point(),
-                );
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-            }
+        let size = OverlayRenderer::live_hud_size(&self.settings, &snapshot);
+        let pos = OverlayRenderer::hud_position(&self.settings, size, ctx.pixels_per_point());
+        if size != anim.last_size || pos != anim.last_pos {
+            anim.last_size = size;
+            anim.last_pos = pos;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
         }
         drop(anim);
 
@@ -879,7 +883,22 @@ fn handle_win32_overlay_drag(ui: &egui::Ui, window_title: &str, id_salt: &str) -
     moved
 }
 
-/// Renders the GTA 6-style Controller HUD panel inside a color-key transparent viewport.
+// Keep white labels legible on light desktops without adding an opaque HUD panel.
+fn draw_condensed_text(
+    painter: &egui::Painter, pos: Pos2, align: Align2, text: &str,
+    size: f32, color: Color32, alpha: f32,
+) {
+    let label = layout_condensed_label(painter, text, size, color, alpha);
+    let origin = align.anchor_size(pos, label.size()).min;
+    let outline = with_alpha(COLOR_DETAIL_DARK, 0.85 * alpha);
+    let radius = (size * 0.08).max(1. / painter.ctx().pixels_per_point());
+    for dir in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+        painter.galley_with_override_text_color(origin + dir * radius, label.clone(), outline);
+    }
+    painter.galley(origin, label, color);
+}
+
+/// Renders the controller HUD inside a transparent viewport.
 /// Returns `true` if actively moved via desktop drag mode.
 fn render_main_hud_panel(
     ctx: &egui::Context,
@@ -891,27 +910,19 @@ fn render_main_hud_panel(
     drag_unlocked: bool,
 ) -> bool {
     let s = hud_scale.clamp(0.55, 1.50);
+    #[cfg(windows)]
+    win_input::composite_hud(ctx, HUD_WINDOW_TITLE);
     let bg_pct = background_opacity_pct.clamp(0.0, 100.0);
 
-    let panel_frame = if bg_pct > 1.0 {
-        let t = bg_pct / 100.0;
-        let fill = Color32::from_rgb(
-            (4.0 + (COLOR_PLUM_SURFACE.r() as f32 - 4.0) * t).round() as u8,
-            (3.0 + (COLOR_PLUM_SURFACE.g() as f32 - 3.0) * t).round() as u8,
-            (5.0 + (COLOR_PLUM_SURFACE.b() as f32 - 5.0) * t).round() as u8,
-        );
-        egui::Frame::NONE
-            .fill(fill)
-            .stroke(Stroke::new(1.0_f32, COLOR_PLUM_BORDER))
-            .corner_radius(CornerRadius::same((8.0 * s).round() as u8))
-    } else if drag_unlocked {
-        egui::Frame::NONE
-            .fill(Color32::from_rgb(0x1D, 0x12, 0x20))
-            .stroke(Stroke::new(1.5_f32, COLOR_ACCENT_AMBER))
-            .corner_radius(CornerRadius::same((8.0 * s).round() as u8))
-    } else {
-        egui::Frame::NONE
-    };
+    let opacity = bg_pct / 100.;
+    let panel_frame = egui::Frame::NONE
+        .fill(with_alpha(COLOR_PLUM_SURFACE, opacity))
+        .stroke(if drag_unlocked {
+            Stroke::new(1.5_f32, COLOR_ACCENT_AMBER)
+        } else {
+            Stroke::new(1.0_f32, with_alpha(COLOR_PLUM_BORDER, opacity))
+        })
+        .corner_radius(CornerRadius::same((8.0 * s).round() as u8));
 
     let mut is_dragging = false;
     egui::CentralPanel::default()
@@ -1158,6 +1169,8 @@ fn render_cursor_hover_panel(
     drag_unlocked: bool,
 ) -> bool {
     let s = hover_scale.clamp(0.55, 1.60);
+    #[cfg(windows)]
+    win_input::composite_hud(ctx, HOVER_WINDOW_TITLE);
     let bg_pct = hover_bg_opacity_pct.clamp(0.0, 100.0);
     let mut is_dragging = false;
 
@@ -1168,97 +1181,75 @@ fn render_cursor_hover_panel(
                 is_dragging = handle_win32_overlay_drag(ui, HOVER_WINDOW_TITLE, "hover_drag");
             }
 
-            let painter = ui.painter();
-            let left_btn = snapshot
-                .hover_link_buttons
-                .left_click
-                .unwrap_or(XboxButton::A);
-            let press_anim = press_anims.get(&left_btn).copied().unwrap_or(0.0);
-            let show_ring = is_holding && hold_progress > 0.005;
-
-            let prompt_label = if show_ring {
-                "HOLD (DRAG)"
-            } else {
-                "LEFT CLICK"
-            };
-
-            let container = ui.max_rect().shrink(2.0);
-            let cr = CornerRadius::same((7.0 * s).round().clamp(4.0, 12.0) as u8);
-            if bg_pct > 1.0 {
-                let t = bg_pct / 100.0;
-                let pill_bg = Color32::from_rgb(
-                    (4.0 + (COLOR_DETAIL_DARK.r() as f32 - 4.0) * t).round() as u8,
-                    (3.0 + (COLOR_DETAIL_DARK.g() as f32 - 3.0) * t).round() as u8,
-                    (5.0 + (COLOR_DETAIL_DARK.b() as f32 - 5.0) * t).round() as u8,
-                );
-                let pill_border = if drag_unlocked {
-                    COLOR_ACCENT_AMBER
-                } else if show_ring {
-                    with_alpha(COLOR_BASE_WHITE, 0.55)
-                } else {
-                    with_alpha(COLOR_BASE_WHITE, 0.28)
-                };
-                painter.rect_filled(container, cr, pill_bg);
-                painter.rect_stroke(
-                    container,
-                    cr,
-                    Stroke::new(if drag_unlocked { 1.5_f32 } else { 1.0_f32 }, pill_border),
-                    StrokeKind::Middle,
-                );
-            } else if drag_unlocked {
-                painter.rect_filled(container, cr, Color32::from_rgb(0x1D, 0x12, 0x20));
-                painter.rect_stroke(
-                    container,
-                    cr,
-                    Stroke::new(1.5_f32, COLOR_ACCENT_AMBER),
-                    StrokeKind::Middle,
-                );
-            }
-
-            let icon_size = (24.0 * s).clamp(15.0, 36.0);
-            let pad_r = 10.0 * s;
-            let icon_rect = Rect::from_min_size(
-                Pos2::new(
-                    container.right() - pad_r - icon_size,
-                    container.center().y - icon_size * 0.5,
-                ),
-                Vec2::splat(icon_size),
-            );
-            let text_pos = Pos2::new(icon_rect.left() - 9.0 * s, container.center().y);
-
-            draw_condensed_text(
-                painter,
-                text_pos,
-                Align2::RIGHT_CENTER,
-                prompt_label,
-                (14.5 * s).clamp(10.0, 24.0),
-                COLOR_BASE_WHITE,
-                1.0,
-            );
-
-            draw_xbox_button(
-                painter,
-                left_btn,
-                icon_rect,
-                &ButtonDrawParams {
-                    press_anim,
-                    fill: COLOR_BASE_WHITE,
-                    analog_value: if show_ring { 1.0 } else { press_anim },
-                    hold_progress,
-                    show_hold_ring: show_ring,
-                    spin_angle_rad: 0.0,
-                    active_double_ring: !show_ring,
-                    inverted: false,
-                    global_alpha: 1.0,
-                },
-            );
+            let btn = snapshot.hover_link_buttons.left_click.unwrap_or(XboxButton::A);
+            paint_link_prompt(ui.painter(), ui.max_rect(), btn, s, bg_pct,
+                press_anims.get(&btn).copied().unwrap_or_default(), is_holding,
+                hold_progress, drag_unlocked);
         });
 
     is_dragging
 }
 
+pub(crate) fn paint_link_prompt(
+    painter: &egui::Painter, rect: Rect, left_btn: XboxButton, s: f32, bg_pct: f32,
+    press_anim: f32, is_holding: bool, hold_progress: f32, drag_unlocked: bool,
+) {
+    let show_ring = is_holding && hold_progress > 0.005;
+    let prompt_label = if show_ring { "HOLD (DRAG)" } else { "LEFT CLICK" };
+    let container = rect.shrink(2.0 * s);
+    let cr = CornerRadius::same((7.0 * s).round() as u8);
+    let opacity = (bg_pct / 100.).clamp(0., 1.);
+    let border = if drag_unlocked {
+        Stroke::new(1.5_f32, COLOR_ACCENT_AMBER)
+    } else {
+        let strength = if show_ring { 0.55 } else { 0.28 };
+        Stroke::new(1_f32, with_alpha(COLOR_BASE_WHITE, opacity * strength))
+    };
+    painter.rect(container, cr, with_alpha(COLOR_DETAIL_DARK, opacity), border, StrokeKind::Inside);
+
+    let icon_size = 24.0 * s;
+    let pad_r = 10.0 * s;
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(
+            container.right() - pad_r - icon_size,
+            container.center().y - icon_size * 0.5,
+        ),
+        Vec2::splat(icon_size),
+    );
+    let text_pos = Pos2::new(icon_rect.left() - 9.0 * s, container.center().y);
+
+    draw_condensed_text(
+        painter,
+        text_pos,
+        Align2::RIGHT_CENTER,
+        prompt_label,
+        14.5 * s,
+        COLOR_BASE_WHITE,
+        1.0,
+    );
+
+    draw_xbox_button(
+        painter,
+        left_btn,
+        icon_rect,
+        &ButtonDrawParams {
+            press_anim,
+            fill: COLOR_BASE_WHITE,
+            analog_value: if show_ring { 1.0 } else { press_anim },
+            hold_progress,
+            show_hold_ring: show_ring,
+            spin_angle_rad: 0.0,
+            active_double_ring: !show_ring,
+            inverted: false,
+            global_alpha: 1.0,
+        },
+    );
+}
+
+const HUD_HEADER_HEIGHT: f32 = 61.;
+
 fn draw_hud_header(painter: &egui::Painter, origin: Pos2, state: &OverlayState, s: f32) -> f32 {
-    let mut y = origin.y;
+    let y = origin.y;
 
     let dot_center = Pos2::new(origin.x + 5.0 * s, y + 8.0 * s);
     let dot_fill = if state.controller_connected {
@@ -1302,49 +1293,186 @@ fn draw_hud_header(painter: &egui::Painter, origin: Pos2, state: &OverlayState, 
         COLOR_TEXT_WHITE,
         1.0,
     );
-    y += 19.0 * s;
+    for (x, axis, label) in [
+        (18., state.left_stick, "CURSOR"),
+        (135., state.right_stick, "SCROLL"),
+    ] {
+        let center = origin + Vec2::new(x, 40.) * s;
+        draw_stick_mini_widget(painter, center, axis, s);
+        draw_condensed_text(painter, center + Vec2::X * 26. * s,
+            Align2::LEFT_CENTER, label, 12. * s, COLOR_TEXT_MUTED, 1.);
+    }
+    origin.y + HUD_HEADER_HEIGHT * s
+}
 
-    let ls_center = Pos2::new(origin.x + 10.0 * s, y + 10.0 * s);
-    draw_stick_mini_widget(painter, ls_center, state.left_stick, s);
-    draw_condensed_text(
-        painter,
-        Pos2::new(origin.x + 24.0 * s, y + 10.0 * s),
-        Align2::LEFT_CENTER,
-        "CURSOR",
-        11.0 * s,
-        COLOR_TEXT_MUTED,
-        1.0,
-    );
-
-    let rs_center = Pos2::new(origin.x + 100.0 * s, y + 10.0 * s);
-    draw_stick_mini_widget(painter, rs_center, state.right_stick, s);
-    draw_condensed_text(
-        painter,
-        Pos2::new(origin.x + 114.0 * s, y + 10.0 * s),
-        Align2::LEFT_CENTER,
-        "SCROLL",
-        11.0 * s,
-        COLOR_TEXT_MUTED,
-        1.0,
-    );
-
-    y += 22.0 * s;
-    y
+fn stick_offset(axis: [f32; 2], scale: f32) -> Vec2 {
+    let v = Vec2::new(axis[0], -axis[1]);
+    let magnitude = v.length().min(1.);
+    // Emphasize small motions on the tiny HUD without changing mouse input.
+    v.normalized() * (magnitude * (2. - magnitude) * 10.5 * scale)
 }
 
 fn draw_stick_mini_widget(painter: &egui::Painter, center: Pos2, axis: [f32; 2], s: f32) {
-    let r = 8.0 * s;
-    let mag = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt().clamp(0.0, 1.0);
-    let ring_fill = lerp_color_alpha(COLOR_BASE_WHITE, COLOR_PRESSED_GRAY, mag * 0.4, 1.0);
-    painter.circle(center, r, ring_fill, Stroke::new(1.2_f32, COLOR_DETAIL_DARK));
+    use crate::button_renderer::shaded_disc;
+    let offset = stick_offset(axis, s);
+    let cap = center + offset;
+    let ink = COLOR_DETAIL_DARK;
+    let rim = Stroke::new(1.2 * s, ink);
 
-    let offset = Vec2::new(axis[0], -axis[1]) * (r - 3.0 * s);
-    painter.circle_filled(center + offset, 2.4 * s, COLOR_DETAIL_DARK);
+    // Recessed socket, sloped boot, then a raised thumb pad with a concave face.
+    shaded_disc(painter, center, 17. * s, 18, 72, rim);
+    painter.circle_stroke(center, 15.5 * s, Stroke::new(1.3 * s, COLOR_BASE_WHITE));
+    shaded_disc(painter, center + offset * 0.45, 10. * s, 107, 35, Stroke::new(s, ink));
+    shaded_disc(painter, cap + Vec2::Y * s, 9.4 * s, 150, 60, rim);
+    shaded_disc(painter, cap, 9. * s, 255, 165, rim);
+    shaded_disc(painter, cap - Vec2::Y * 0.4 * s, 6.3 * s, 124, 240,
+        Stroke::new(s, Color32::from_gray(248)));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stick_caps_travel_to_the_rim_and_clamp_diagonals() {
+        for scale in [0.55, 1., 1.5] {
+            assert_eq!(stick_offset([0., 0.], scale), Vec2::ZERO);
+            assert_eq!(stick_offset([0., 1.], scale), -Vec2::Y * (10.5 * scale));
+            assert_eq!(stick_offset([0.5, 0.], scale), Vec2::X * (7.875 * scale));
+            assert!((stick_offset([1., 1.], scale).length() - 10.5 * scale).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn hud_sees_short_flicks_without_changing_live_input() {
+        let mut state = OverlayState::default();
+        state.controller_connected = true;
+        state.is_simulation = false;
+        let now = Instant::now();
+        state.record_sticks([1., 0.], [0., -1.], now);
+        state.record_sticks([0.; 2], [0.; 2], now);
+        let hud = state.hud_snapshot();
+        assert_eq!(hud.left_stick, [1., 0.]);
+        assert_eq!(hud.right_stick, [0., -1.]);
+        assert_eq!(state.left_stick, [0.; 2]);
+        assert_eq!(state.hud_snapshot().right_stick, [0.; 2]);
+    }
+
+    #[test]
+    fn link_prompt_repaints_after_settings_change_while_idle() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let state = OverlayState::new_shared();
+        let settings = Arc::new(std::sync::RwLock::new(crate::config::AppSettings::default()));
+        let renderer = OverlayRenderer::new(state.clone()).with_shared_settings(settings.clone());
+        let cfg = OverlaySettings::default();
+        let output = ctx.run(Default::default(), |ctx| {
+            renderer.show_cursor_hover_viewport_deferred(ctx, &cfg);
+        });
+        let viewport = &output.viewport_output[&hover_viewport_id()];
+        assert_eq!(viewport.builder.visible, Some(true));
+        let paint = viewport.viewport_ui_cb.as_ref().unwrap();
+        for (hover, scale, opacity) in [(false, 1., 0.), (true, 1.6, 100.),
+                                        (false, 0.55, 50.), (true, 0.55, 50.)] {
+            {
+                let mut settings = settings.write().unwrap();
+                settings.overlay.hover_scale = scale;
+                settings.overlay.hover_background_opacity = opacity;
+            }
+            state.write().unwrap().cursor_hovering_link = hover;
+            let frame = ctx.run(Default::default(), |ctx| paint(ctx));
+            let has_label = frame.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == "LEFT CLICK"));
+            assert_eq!(has_label, hover);
+            if hover {
+                let fill = with_alpha(COLOR_DETAIL_DARK, opacity / 100.);
+                assert!(frame.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.fill == fill)));
+                assert_eq!(renderer.hover_anim.lock().unwrap().last_size,
+                    OverlayRenderer::compute_hover_size(&settings.read().unwrap().overlay));
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_scales_and_overlay_fills_use_real_alpha() {
+        let ctx = egui::Context::default();
+        configure_gta6_fonts(&ctx);
+        let state = OverlayState::default();
+        for (scale, size) in [(0.55, [102., 24.]), (1., [186., 44.]), (1.6, [298., 70.])] {
+            let cfg = OverlaySettings { hover_scale: scale, ..Default::default() };
+            assert_eq!(OverlayRenderer::compute_hover_size(&cfg), Vec2::from(size));
+        }
+        for (pct, alpha) in [(1., 3), (50., 128), (100., 255)] {
+            for prompt in [false, true] {
+                let output = ctx.run(Default::default(), |ctx| {
+                    if prompt {
+                        render_cursor_hover_panel(ctx, &state, &HashMap::new(), 1., pct, false, 0., false);
+                    } else {
+                        render_main_hud_panel(ctx, &state, &HashMap::new(), 1., HudMode::Full, pct, false);
+                    }
+                });
+                let color = if prompt { COLOR_DETAIL_DARK } else { COLOR_PLUM_SURFACE };
+                let expected = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+                assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.fill == expected)));
+            }
+        }
+    }
+
+    #[test]
+    fn hud_bottom_switches_between_work_area_and_screen_edge() {
+        let [w, h] = win_input::primary_screen_size();
+        let [left, top, _, height] = win_input::get_work_area();
+        for ppp in [1.0, 1.25, 1.5] {
+            for size in [Vec2::new(200., 90.), Vec2::new(220., 245.)] {
+                let mut cfg: OverlaySettings = serde_json::from_str(
+                    r#"{"horizontal_pos":0,"vertical_pos":100}"#,
+                ).unwrap();
+                assert!(cfg.hud_use_work_area);
+                let auto = OverlayRenderer::hud_position(&cfg, size, ppp);
+                assert_eq!(auto.x, (left as f32 / ppp + 16.).round());
+                assert_eq!(auto.y + size.y, ((top + height) as f32 / ppp - 16.).round());
+                assert!(OverlayRenderer::hud_vertical_percent(&cfg, size, ppp) < 100.);
+                cfg.hud_use_work_area = false;
+                let saved = serde_json::to_string(&cfg).unwrap();
+                let mut manual: OverlaySettings = serde_json::from_str(&saved).unwrap();
+                let edge = OverlayRenderer::hud_position(&manual, size, ppp);
+                assert_eq!(edge.x, 0.);
+                assert_eq!(edge.y + size.y, (h as f32 / ppp).round());
+                manual.horizontal_pos = 100.;
+                assert_eq!(OverlayRenderer::hud_position(&manual, size, ppp).x + size.x,
+                    (w as f32 / ppp).round());
+            }
+        }
+    }
+
+    #[test]
+    fn full_hud_matches_compact_bottom_with_all_rows_visible() {
+        let mut state = OverlayState::default();
+        state.combos.clear();
+        for btn in XboxButton::ALL {
+            state.set_button(btn, true, 1.0, 0.0);
+        }
+        for height in [449.0_f32, 484.0] {
+            for scale in [0.55, 1.0, 1.5] {
+                let size = |hud_mode| OverlayRenderer::live_hud_size(
+                    &OverlaySettings { hud_mode, hud_scale: scale, ..Default::default() },
+                    &state,
+                );
+                let full = size(HudMode::Full);
+                assert_eq!(full.y, (height * scale).round());
+                assert_eq!(full, size(HudMode::Compact));
+            }
+            state.combos.push(crate::overlay_state::ComboHudEntry {
+                buttons: vec![XboxButton::LB, XboxButton::RB],
+                action_label: "Combo".into(),
+                is_active: true,
+                hold_progress: 0.0,
+                show_hold_ring: false,
+            });
+        }
+    }
 
     #[test]
     fn adaptive_hud_collapses_rows_and_keeps_bottom_anchor() {
@@ -1407,6 +1535,37 @@ mod tests {
         let top = |size| OverlayRenderer::compute_overlay_position(0.0, 100.0, size, 1.0).y;
         assert_eq!(large.y - small.y, 28.0 + 30.0);
         assert_eq!(top(small) - top(large), 58.0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn transparent_overlays_composite_after_painting_labels() {
+        let ctx = egui::Context::default();
+        configure_gta6_fonts(&ctx);
+        let state = OverlayState::default();
+        for prompt in [false, true] {
+            let output = ctx.run(Default::default(), |ctx| {
+                if prompt {
+                    render_cursor_hover_panel(ctx, &state, &HashMap::new(), 1., 0., false, 0., false);
+                } else {
+                    render_main_hud_panel(ctx, &state, &HashMap::new(), 1., HudMode::Full, 0., false);
+                }
+            });
+            let mut callbacks = 0;
+            let mut outlined = false;
+            for shape in output.shapes {
+                match shape.shape {
+                    egui::Shape::Callback(_) => callbacks += 1,
+                    egui::Shape::Text(label) => {
+                        assert_eq!(callbacks, 1);
+                        outlined |= label.override_text_color.is_some();
+                    }
+                    _ => {}
+                }
+            }
+            assert!(outlined);
+            assert_eq!(callbacks, 2);
+        }
     }
 
     #[test]

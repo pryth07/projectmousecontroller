@@ -1,4 +1,5 @@
 use super::*;
+use crate::button_renderer::shaded_disc;
 
 impl MainApp {
     pub(super) fn render_xbox_controller_diagram(
@@ -464,47 +465,7 @@ fn sample_cubic_bezier(
     }
 }
 
-/// Share vertices across the face and rim so the shell cannot show through.
-/// Fade the outside edge over one physical pixel at any display scale.
-fn shaded_disc(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    top: u8,
-    bottom: u8,
-    rim: Stroke,
-) {
-    let pixel = 1.0 / painter.ctx().pixels_per_point();
-    let segments = (radius / pixel * 2.0).ceil().clamp(32., 128.) as u32;
-    let half = rim.width.max(pixel) * 0.5;
-    let face = radius - half;
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(center, Color32::from_gray(top.midpoint(bottom)));
-    for i in 0..segments {
-        let dir = Vec2::angled(std::f32::consts::TAU * i as f32 / segments as f32);
-        let gray = egui::lerp(top as f32..=bottom as f32, (dir.y + 1.0) * 0.5);
-        mesh.colored_vertex(
-            center + dir * (face - pixel * 0.5),
-            Color32::from_gray(gray as u8),
-        );
-        mesh.colored_vertex(center + dir * (face + pixel * 0.5), rim.color);
-        mesh.colored_vertex(center + dir * (radius + half - pixel * 0.5), rim.color);
-        mesh.colored_vertex(
-            center + dir * (radius + half + pixel * 0.5),
-            Color32::TRANSPARENT,
-        );
-    }
-    for i in 0..segments {
-        let a = 1 + i * 4;
-        let b = 1 + (i + 1) % segments * 4;
-        mesh.add_triangle(0, a, b);
-        for j in 0..3 {
-            mesh.add_triangle(a + j, a + j + 1, b + j);
-            mesh.add_triangle(b + j, a + j + 1, b + j + 1);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-}
+
 
 /// Mirror the right shoulder, tapered grip and palm arch across the center line.
 pub(super) fn xbox_series_silhouette_points(cx: f32, cy: f32, scale: f32) -> Vec<Pos2> {

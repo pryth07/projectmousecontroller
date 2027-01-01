@@ -233,6 +233,7 @@ pub fn spawn_xinput_backend(
         let mut battery_check: Option<(u32, Instant)> = None;
         let (battery_tx, battery_rx) = std::sync::mpsc::channel();
         let mut wheel_open = false;
+        let mut suspended = false;
         let mut pulse: Option<(u32, Instant)> = None;
 
         while running.load(Ordering::Relaxed) {
@@ -263,6 +264,7 @@ pub fn spawn_xinput_backend(
                 }
             }
 
+            let tutorial = crate::main_app::welcome::capture(&snap);
             let slot = snap.connected.then_some(active_slot);
             if power_tick.is_none_or(|(old, last): (Option<u32>, Instant)| {
                 old != slot || now.duration_since(last) >= Duration::from_millis(250)
@@ -304,13 +306,31 @@ pub fn spawn_xinput_backend(
                 }
                 live_active.store(true, Ordering::Relaxed);
                 was_connected = true;
-                mapper.update(&snap, dt, &overlay);
-                if mapper.wheel_open() && !wheel_open {
+                let paused = tutorial || crate::games::PAUSE.load(Ordering::Relaxed);
+                if paused && !suspended {
+                    mapper.update(&ControllerSnapshot::default(), dt, &overlay);
+                    if let Ok(mut state) = overlay.write() {
+                        state.controller_connected = true;
+                        state.is_simulation = false;
+                        state.bump_revision();
+                    }
+                    if let Some((slot, _)) = pulse.take() {
+                        set_rumble(slot, false);
+                    }
+                }
+                suspended = paused || (suspended && !neutral(&snap));
+                crate::games::WAITING.store(suspended && !paused, Ordering::Relaxed);
+                if !suspended {
+                    mapper.update(&snap, dt, &overlay);
+                }
+                if (mapper.wheel_open() && !wheel_open) || (tutorial && crate::main_app::welcome::PULSE.swap(false, Ordering::Relaxed)) {
                     set_rumble(active_slot, true);
                     pulse = Some((active_slot, Instant::now() + Duration::from_millis(200)));
                 }
                 wheel_open = mapper.wheel_open();
             } else {
+                suspended = false;
+                crate::games::WAITING.store(false, Ordering::Relaxed);
                 wheel_open = false;
                 live_active.store(false, Ordering::Relaxed);
                 if was_connected {
@@ -340,49 +360,45 @@ pub fn spawn_xinput_backend(
     })
 }
 
+fn neutral(s: &ControllerSnapshot) -> bool {
+    s.pressed.is_empty() && s.left_stick == [0.; 2] && s.right_stick == [0.; 2]
+}
+
 /// Polls Windows cursor shape (`IDC_HAND`) and coordinates so the near-cursor Click/Drag prompt
 /// works immediately whenever the user hovers a link or clickable element.
 pub fn spawn_cursor_hover_monitor(
     overlay: SharedOverlayState,
     running: Arc<AtomicBool>,
     demo_force_hover: Arc<AtomicBool>,
+    ctx: Arc<std::sync::OnceLock<egui::Context>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut last_hover = false;
         let mut last_pos = [0i32; 2];
-        let mut last_popup_shown = false;
 
         while running.load(Ordering::Relaxed) {
             let info = win_input::get_cursor_hover_info();
-            let hovering = info.is_link_hand || demo_force_hover.load(Ordering::Relaxed);
-
-            let mut popup_should_show = last_popup_shown;
-            let mut drag_unlocked = false;
+            let hovering = !crate::main_app::welcome::ACTIVE.load(Ordering::Relaxed)
+                && !crate::games::HIDE.load(Ordering::Relaxed)
+                && ((info.is_link_hand && !crate::games::PAUSE.load(Ordering::Relaxed))
+                    || demo_force_hover.load(Ordering::Relaxed));
 
             if hovering != last_hover || (hovering && info.screen_pos != last_pos) {
+                let changed = hovering != last_hover;
                 last_hover = hovering;
                 last_pos = info.screen_pos;
                 if let Ok(mut state) = overlay.write() {
                     state.cursor_hovering_link = hovering;
                     state.cursor_screen_pos = info.screen_pos;
                     state.bump_revision();
-                    drag_unlocked = state.overlay_drag_unlocked;
-                    popup_should_show = (state.hover_prompt_enabled && hovering) || drag_unlocked;
                 }
-            } else if let Ok(state) = overlay.read() {
-                drag_unlocked = state.overlay_drag_unlocked;
-                popup_should_show =
-                    (state.hover_prompt_enabled && state.cursor_hovering_link) || drag_unlocked;
-            }
-
-            // Wake/hide the native overlay HWND directly so it works even when MainApp is minimized.
-            if popup_should_show != last_popup_shown {
-                last_popup_shown = popup_should_show;
-                win_input::sync_overlay_window_win32(
-                    crate::overlay_app::HOVER_WINDOW_TITLE,
-                    popup_should_show,
-                    !drag_unlocked,
-                );
+                // Wake the renderer even with the editor minimized. Showing the HWND
+                // here would expose its previous bitmap before the next render pass.
+                if changed {
+                    if let Some(ctx) = ctx.get() {
+                        ctx.request_repaint_of(crate::overlay_app::hover_viewport_id());
+                    }
+                }
             }
 
             std::thread::sleep(Duration::from_millis(25));

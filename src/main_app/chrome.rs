@@ -2,11 +2,12 @@ use super::theme::mix;
 use super::*;
 use egui::{Id, Sense, Ui};
 
-const TABS: [(NavTab, &str); 6] = [
+const TABS: [(NavTab, &str); 7] = [
     (NavTab::Main, "Controls"),
     (NavTab::Radial, "Radial"),
     (NavTab::Macro, "Macros"),
     (NavTab::Overlay, "Overlay"),
+    (NavTab::Games, "Games"),
     (NavTab::Settings, "Settings"),
     (NavTab::Appearance, "Appearance"),
 ];
@@ -35,7 +36,7 @@ impl MainApp {
     pub(super) fn render_shell(&mut self, ui: &mut Ui, s: &OverlayState, maximized: bool) {
         let colors = self.settings.palette();
         let bounds = ui.max_rect();
-        let compact = bounds.width() < 940.;
+        let compact = bounds.width() < 1210.;
         let header_h = if compact { 98. } else { 70. };
         let head = Rect::from_min_size(bounds.min, Vec2::new(bounds.width(), header_h));
         let title = Pos2::new(
@@ -75,6 +76,10 @@ impl MainApp {
             FontId::proportional(21.),
             colors.text,
         );
+        #[cfg(windows)]
+        let tray = self.desktop.tray_ready();
+        #[cfg(not(windows))]
+        let tray = false;
         for i in 0..3 {
             let c = Pos2::new(head.right() - 27. - 34. * i as f32, title.y);
             let r = ui.interact(
@@ -108,9 +113,13 @@ impl MainApp {
                     p.line_segment([c - Vec2::X * 5., c + Vec2::X * 5.], stroke);
                 }
             }
-            if r.on_hover_text(["Close", "Maximize / restore", "Minimize"][i])
+            if r.on_hover_text([if tray { "Close to system tray" } else { "Close" }, "Maximize / restore", "Minimize"][i])
                 .clicked()
             {
+                #[cfg(windows)]
+                if i == 0 && self.desktop.hide() {
+                    continue;
+                }
                 ui.ctx().send_viewport_cmd(
                     [
                         ViewportCommand::Close,
@@ -121,11 +130,14 @@ impl MainApp {
                 );
             }
         }
-        let nav_w = (bounds.width() - if compact { 22. } else { 352. }).min(602.);
+        let width = (bounds.width() - 258.).min(310.);
+        let banner = Rect::from_min_size(Pos2::new(head.left() + 132., title.y - 21.), Vec2::new(width, 42.));
+        self.game_banner(ui, s, banner);
+        let nav_w = (bounds.width() - if compact { 22. } else { 580. }).min(690.);
         let nav_c = if compact {
             Pos2::new(bounds.center().x, head.bottom() - 25.)
         } else {
-            Pos2::new(bounds.center().x, title.y)
+            Pos2::new(bounds.center().x + 164., title.y)
         };
         let track = Rect::from_center_size(nav_c, Vec2::new(nav_w, 41.));
         p.rect(
@@ -138,8 +150,8 @@ impl MainApp {
         let mut left = track.left() + 4.;
         let mut target = track;
         let mut labels = Vec::new();
-        for ((tab, label), weight) in TABS.into_iter().zip([1., 0.82, 0.94, 0.96, 0.98, 1.30]) {
-            let width = (track.width() - 8.) * weight / 6.;
+        for ((tab, label), weight) in TABS.into_iter().zip([1., 0.82, 0.94, 0.96, 0.90, 0.98, 1.30]) {
+            let width = (track.width() - 8.) * weight / 6.9;
             let rect =
                 Rect::from_min_size(Pos2::new(left, track.top() + 4.), Vec2::new(width, 33.));
             left += width;
@@ -221,6 +233,7 @@ impl MainApp {
                                 NavTab::Radial => self.render_radial_tab(ui),
                                 NavTab::Macro => self.render_macro_tab(ui),
                                 NavTab::Overlay => self.render_overlay_tab(ui, s),
+                                NavTab::Games => self.render_games(ui),
                                 NavTab::Settings => self.render_settings_tab(ui),
                                 NavTab::Appearance => self.render_appearance(ui),
                             }

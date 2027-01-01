@@ -6,3 +6,9 @@ AGENTS.md
 /battery-history.json
 /battery-history.json.tmp
 /update-channel.txt
+
+/games.json
+/games.json.tmp
+/game-art/
+/discord-games.json
+/onboarding.done

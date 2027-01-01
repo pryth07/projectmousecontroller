@@ -2,7 +2,9 @@ use super::*;
 
 impl MainApp {
     pub(super) fn render_appearance(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Appearance");
+        self.interface_size_picker(ui);
+        ui.add_space(14.);
+        ui.heading("Theme");
         ui.label("Choose a theme for Orbit. The analog wheel follows this theme. The main HUD keeps its own colors.");
 
         if let Some(mut editor) = self.theme_editor.take() {

@@ -237,6 +237,8 @@ pub struct OverlayState {
     /// Normalized stick positions `(-1.0..=1.0)`.
     pub left_stick: [f32; 2],
     pub right_stick: [f32; 2],
+    // A HUD frame may span multiple XInput polls, especially with the editor open.
+    hud_peaks: [Option<([f32; 2], std::time::Instant)>; 2],
     /// State for individual buttons (`A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `Start`, `Select`, `LS`, `RS`).
     pub buttons: HashMap<XboxButton, ButtonInputState>,
     /// Dedicated 4-way D-Pad state.
@@ -247,8 +249,6 @@ pub struct OverlayState {
     pub hover_link_buttons: HoverLinkButtons,
     /// True when the Windows cursor is hovering over a clickable/link select (`IDC_HAND`) or simulated.
     pub cursor_hovering_link: bool,
-    /// Mirrors `settings.overlay.cursor_hover_prompt` so background monitor can wake/hide popup HWND.
-    pub hover_prompt_enabled: bool,
     /// Preview toggle to simulate holding the Left Click button for testing the hold progress ring.
     pub demo_hold_left_click: bool,
     /// When true, overlays temporarily unlock mouse passthrough so user can drag them directly on desktop.
@@ -295,6 +295,7 @@ impl Default for OverlayState {
             effective_cursor_speed: 1200.0,
             left_stick: [0.0, 0.0],
             right_stick: [0.0, 0.0],
+            hud_peaks: [None; 2],
             buttons,
             dpad: DPadState {
                 cluster_label: "ARROW KEYS".to_string(),
@@ -303,7 +304,6 @@ impl Default for OverlayState {
             combos: Vec::new(),
             hover_link_buttons: HoverLinkButtons::default(),
             cursor_hovering_link: false,
-            hover_prompt_enabled: true,
             demo_hold_left_click: false,
             overlay_drag_unlocked: false,
             cursor_screen_pos: [0, 0],
@@ -314,6 +314,35 @@ impl Default for OverlayState {
 }
 
 impl OverlayState {
+    pub fn record_sticks(&mut self, left: [f32; 2], right: [f32; 2], now: std::time::Instant) {
+        self.left_stick = left;
+        self.right_stick = right;
+        for (peak, axis) in self.hud_peaks.iter_mut().zip([left, right]) {
+            let [x, y] = axis;
+            if peak.is_none_or(|([px, py], at)| {
+                now.duration_since(at).as_millis() >= 50 || x * x + y * y >= px * px + py * py
+                    || x * px + y * py < 0.
+            }) {
+                *peak = Some((axis, now));
+            }
+        }
+    }
+
+    pub fn hud_snapshot(&mut self) -> Self {
+        let peaks = std::mem::take(&mut self.hud_peaks);
+        let mut snapshot = self.clone();
+        if self.controller_connected && !self.is_simulation {
+            for (peak, axis) in peaks.into_iter().zip([&mut snapshot.left_stick, &mut snapshot.right_stick]) {
+                if let Some((v, time)) = peak {
+                    if time.elapsed().as_millis() < 50 {
+                        *axis = v;
+                    }
+                }
+            }
+        }
+        snapshot
+    }
+
     pub fn new_shared() -> SharedOverlayState {
         Arc::new(RwLock::new(Self::default()))
     }

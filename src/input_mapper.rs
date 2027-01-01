@@ -229,7 +229,6 @@ impl InputMapper {
 
         if let Ok(mut state) = overlay.write() {
             state.effective_cursor_speed = self.settings.cursor.default_speed;
-            state.hover_prompt_enabled = self.settings.overlay.cursor_hover_prompt;
             state.hover_link_buttons = hover_buttons;
             state.shifted = self.shifted;
             state.wheel = self.wheel.clone();
@@ -567,8 +566,7 @@ impl InputMapper {
             state.is_simulation = false;
             state.speed_mode = speed_mode;
             state.effective_cursor_speed = effective_speed;
-            state.left_stick = snapshot.left_stick;
-            state.right_stick = snapshot.right_stick;
+            state.record_sticks(snapshot.left_stick, snapshot.right_stick, now);
 
             if let Some(lbl) = last_triggered_label {
                 state.last_action_text = lbl;

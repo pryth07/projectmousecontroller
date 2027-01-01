@@ -247,7 +247,7 @@ pub fn notification(
     }
     let [x, y, w, h] =
         win_input::pointer_work_area(crate::overlay_app::cursor_screen_pos_px().unwrap_or([0, 0]));
-    let ppp = ctx.pixels_per_point();
+    let ppp = crate::main_app::desktop_ppp(ctx);
     let pos = Pos2::new((x + w) as f32 / ppp - 332., (y + h) as f32 / ppp - 104.);
     let builder = ViewportBuilder::default()
         .with_title(TITLE)

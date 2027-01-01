@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/orbit-logo.svg" width="116" height="116" alt="Orbit logo">
+  <img src="assets/orbit-logo.png" width="116" height="116" alt="Orbit logo">
   <h1>Orbit</h1>
   <p><strong>Control your Windows desktop with a gamepad.</strong></p>
   <p>
@@ -44,6 +44,25 @@ Move the pointer with the left stick, scroll with the right, and hold **LB + RB*
 5. Click **Save settings**. You can minimize the main window and keep using your mappings and overlays.
 
 To try the default controls, open a web page. Hold **RT** for finer pointer control, press **A** to open a link, then press **B** to go back.
+
+## System tray and startup
+
+In **Settings → Windows integration**, both switches take effect immediately for your Windows account and stay separate from controller profiles.
+
+- **Close to system tray** is on by default. Closing the window keeps controller input and overlays running. Click the tray icon or launch Orbit again to reopen the window. Right-click the icon and choose **Exit Orbit** to quit.
+- **Run at startup** is off by default. Enable it to start Orbit when you sign in. Orbit starts in the tray if Close to system tray is enabled. Otherwise, the main window opens.
+
+## Game detection
+
+The **Now Playing** banner stays beside Orbit. Focus a game to start a session. Click the title to see elapsed time, adjust that game's rules or open **Games**. Click the mapping indicator to disable or re-enable desktop input for this run.
+
+Orbit uses Windows APIs to identify the foreground executable. It checks your rules and matches executable names and path suffixes against a local index of [Discord's detectable applications](https://discord.com/api/v10/applications/detectable). Steam manifests and built-in titles provide offline fallback. No Discord installation, login or API key is required. By default, focusing a recognized game pauses desktop mapping and hides the HUD and link prompts. Alt+Tab keeps the session visible and restores desktop input once you release the buttons and center both sticks.
+
+- Use **Games → Add executable** for non-Steam games or to exclude a false positive. Choose the game itself instead of its launcher.
+- Fullscreen detection is optional. It can also match fullscreen video players.
+- Toggle **Detect games automatically** to stop or resume detection. Manual exclusions take priority over automatic matches.
+- Orbit saves rules in `games.json` and refreshes `discord-games.json` weekly while detection is enabled. **Refresh game database** updates the catalog and rescans Steam. Failed downloads leave the last valid database intact.
+- Matching happens locally. Orbit requests artwork from Discord's CDN by app ID and image hash and caches it in `game-art/`. Disable **Download artwork from Discord** to use cached images, Steam artwork or theme colors only.
 
 ## Default controls
 
@@ -115,6 +134,8 @@ Focus a text field in the destination app, then open the keyboard with your shor
 In **Overlay → Virtual keyboard**, adjust the size, vertical position, background opacity, key animations, controller hints, and Backspace repeat interval. A shorter interval deletes characters faster.
 
 ## Overlays and themes
+
+**Appearance → Interface size** defaults to **Auto**, which adjusts the main UI as you resize or maximize Orbit. Choose **90%**, **100%**, **115%**, **130%**, or **150%** for a fixed scale, then click **Save settings**. Orbit temporarily limits larger presets in small windows to keep navigation accessible. Overlay sizes are independent.
 
 Use **Overlay → Controller HUD** to position the button list and customize the prompt that appears when the pointer hovers over a link.
 

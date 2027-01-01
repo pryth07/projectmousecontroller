@@ -9,7 +9,7 @@ pub(super) struct Profiles {
 }
 
 #[cfg(windows)]
-fn choose(export: bool) -> Result<Option<PathBuf>, String> {
+pub(super) fn choose(export: bool, game: bool) -> Result<Option<PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
     use windows::{
         core::{w, PWSTR},
@@ -23,8 +23,8 @@ fn choose(export: bool) -> Result<Option<PathBuf>, String> {
     }
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        lpstrFilter: w!("Controller profile (*.json)\0*.json\0"),
-        lpstrDefExt: w!("json"),
+        lpstrFilter: if game { w!("Game executable (*.exe)\0*.exe\0") } else { w!("Controller profile (*.json)\0*.json\0") },
+        lpstrDefExt: if game { w!("exe") } else { w!("json") },
         lpstrFile: PWSTR(buf.as_mut_ptr()),
         nMaxFile: buf.len() as u32,
         Flags: OFN_NOCHANGEDIR
@@ -56,7 +56,7 @@ fn choose(export: bool) -> Result<Option<PathBuf>, String> {
     Ok(Some(std::ffi::OsString::from_wide(&buf[..end]).into()))
 }
 #[cfg(not(windows))]
-fn choose(_: bool) -> Result<Option<PathBuf>, String> {
+pub(super) fn choose(_: bool, _: bool) -> Result<Option<PathBuf>, String> {
     Err("Requires Windows".into())
 }
 
@@ -173,7 +173,7 @@ impl MainApp {
                         self.profiles.dialog = Some((export, rx));
                         self.profiles.message.clear();
                         std::thread::spawn(move || {
-                            let _ = tx.send(choose(export));
+                            let _ = tx.send(choose(export, false));
                         });
                     }
                 }

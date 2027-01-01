@@ -3,6 +3,42 @@ use super::*;
 impl MainApp {
     pub(super) fn render_settings_tab(&mut self, ui: &mut egui::Ui) {
         let colors = self.settings.palette();
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.heading("Back in Orbit");
+                ui.weak("Replay the animation that welcomed you to Orbit.");
+            });
+            if ui.add(Click::new("Play", true).wide(84., 32.)).clicked() {
+                self.welcome.start(false);
+            }
+        });
+        ui.add_space(6.);
+        if ui.motion_button("Replay setup wizard").clicked() {
+            self.welcome.start(true);
+        }
+        ui.add_space(14.);
+        #[cfg(windows)]
+        {
+            ui.heading("Windows integration");
+            let mut tray = self.desktop.close_to_tray;
+            if ui.switch(&mut tray, "Close to system tray").changed() {
+                self.desktop.set_tray(tray);
+            }
+            ui.weak("Keep controller input and overlays active. Right-click the tray icon to exit Orbit.");
+            let mut startup = self.desktop.startup;
+            if ui.switch(&mut startup, "Run at startup").changed() {
+                self.desktop.set_startup(startup);
+            }
+            ui.weak(if self.desktop.close_to_tray {
+                "Start in the tray when you sign in to Windows."
+            } else {
+                "Open Orbit when you sign in to Windows."
+            });
+            if let Some(error) = &self.desktop.error {
+                ui.colored_label(colors.accent, error);
+            }
+            ui.add_space(12.);
+        }
         self.battery_panel(ui);
         self.profile_panel(ui);
         ui.heading("Input settings");

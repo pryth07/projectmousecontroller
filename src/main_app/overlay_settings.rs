@@ -115,19 +115,12 @@ impl MainApp {
                             changed = true;
                         }
 
-                        if ui
+                        changed |= ui
                             .switch(
                                 &mut app.settings.overlay.cursor_hover_prompt,
                                 "Show prompt over clickable links",
                             )
-                            .changed()
-                        {
-                            if let Ok(mut s) = app.overlay_state.write() {
-                                s.hover_prompt_enabled = app.settings.overlay.cursor_hover_prompt;
-                                s.bump_revision();
-                            }
-                            changed = true;
-                        }
+                            .changed();
 
                         let mut drag_unlock = snapshot.overlay_drag_unlocked;
                         let esc_relock =
@@ -183,6 +176,7 @@ impl MainApp {
                             .add(
                                 egui::Slider::new(&mut app.settings.overlay.hud_scale, 0.55..=1.50)
                                     .step_by(0.05)
+                                    .fixed_decimals(2)
                                     .suffix("x")
                                     .text("Main HUD Size"),
                             )
@@ -212,35 +206,57 @@ impl MainApp {
                             )
                             .changed();
 
-                        changed |= ui
+                        let mut vertical = OverlayRenderer::hud_vertical_percent(
+                            &app.settings.overlay,
+                            OverlayRenderer::live_hud_size(&app.settings.overlay, snapshot),
+                            crate::main_app::desktop_ppp(ui.ctx()),
+                        ).round();
+                        if ui
                             .add(
                                 egui::Slider::new(
-                                    &mut app.settings.overlay.vertical_pos,
+                                    &mut vertical,
                                     0.0..=100.0,
                                 )
                                 .step_by(1.0)
                                 .suffix("%")
                                 .text("HUD Vertical (Y)"),
                             )
-                            .changed();
+                            .changed()
+                        {
+                            app.settings.overlay.vertical_pos = vertical;
+                            app.settings.overlay.hud_use_work_area = false;
+                            changed = true;
+                        }
+                        if ui.selectable_label(
+                            app.settings.overlay.hud_use_work_area && app.settings.overlay.vertical_pos == 100.,
+                            "Auto · Above taskbar",
+                        ).on_hover_text("Follow the Windows work area. Move Vertical to 100% to cover the taskbar.").clicked() {
+                            app.settings.overlay.hud_use_work_area = true;
+                            app.settings.overlay.vertical_pos = 100.;
+                            changed = true;
+                        }
 
                         ui.horizontal_wrapped(|ui| {
                             if ui.small_button("Bottom-Left").clicked() {
+                                app.settings.overlay.hud_use_work_area = false;
                                 app.settings.overlay.horizontal_pos = 0.0;
                                 app.settings.overlay.vertical_pos = 100.0;
                                 changed = true;
                             }
                             if ui.small_button("Top-Left").clicked() {
+                                app.settings.overlay.hud_use_work_area = false;
                                 app.settings.overlay.horizontal_pos = 0.0;
                                 app.settings.overlay.vertical_pos = 0.0;
                                 changed = true;
                             }
                             if ui.small_button("Top-Right").clicked() {
+                                app.settings.overlay.hud_use_work_area = false;
                                 app.settings.overlay.horizontal_pos = 100.0;
                                 app.settings.overlay.vertical_pos = 0.0;
                                 changed = true;
                             }
                             if ui.small_button("Bottom-Right").clicked() {
+                                app.settings.overlay.hud_use_work_area = false;
                                 app.settings.overlay.horizontal_pos = 100.0;
                                 app.settings.overlay.vertical_pos = 100.0;
                                 changed = true;
@@ -263,6 +279,7 @@ impl MainApp {
                                     0.55..=1.60,
                                 )
                                 .step_by(0.05)
+                                .fixed_decimals(2)
                                 .suffix("x")
                                 .text("Pop-up Size"),
                             )
@@ -347,7 +364,7 @@ impl MainApp {
                         {
                             app.settings.overlay.hover_horizontal_pos = 100.0;
                             app.settings.overlay.hover_vertical_pos = 100.0;
-                            app.settings.overlay.hover_scale = 0.80;
+                            app.settings.overlay.hover_scale = crate::config::OverlaySettings::default().hover_scale;
                             app.settings.overlay.hover_background_opacity = 0.0;
                             changed = true;
                         }
@@ -392,7 +409,14 @@ impl MainApp {
                         );
 
                         // Map real overlay sizes proportionally onto the 16:9 mini-screen
-                        let [_, _, ww, wh] = crate::win_input::get_work_area();
+                        let [ww, wh] = crate::win_input::primary_screen_size();
+                        let [_, top, _, work_h] = crate::win_input::get_work_area();
+                        let bottom = canvas_rect.top() + canvas_rect.height() * (top + work_h) as f32 / wh.max(1) as f32;
+                        if bottom < canvas_rect.bottom() {
+                            painter.rect_filled(Rect::from_min_max(
+                                Pos2::new(canvas_rect.left(), bottom), canvas_rect.right_bottom(),
+                            ), 3, colors.raised);
+                        }
                         let sx = canvas_rect.width() / ww.max(640) as f32;
                         let sy = canvas_rect.height() / wh.max(480) as f32;
 
@@ -404,24 +428,24 @@ impl MainApp {
                             (hud_real.x * sx).clamp(24.0, canvas_rect.width() * 0.45),
                             (hud_real.y * sy).clamp(38.0, canvas_rect.height() * 0.85),
                         );
+                        // Keep the LINK handle readable without clamping every small scale
+                        // to the same dimensions.
                         let hover_mini_sz = Vec2::new(
-                            (hover_real.x * sx).clamp(28.0, canvas_rect.width() * 0.45),
-                            (hover_real.y * sy).clamp(14.0, canvas_rect.height() * 0.30),
+                            24.0 + (hover_real.x - 102.) * sx,
+                            12.0 + (hover_real.y - 24.) * sy,
                         );
 
                         let pad = 6.0;
-                        let hud_avail_w =
-                            (canvas_rect.width() - hud_mini_sz.x - pad * 2.0).max(1.0);
-                        let hud_avail_h =
-                            (canvas_rect.height() - hud_mini_sz.y - pad * 2.0).max(1.0);
+                        let hud_avail_w = canvas_rect.width() - hud_mini_sz.x;
+                        let hud_avail_h = canvas_rect.height() - hud_mini_sz.y;
+                        let vertical = OverlayRenderer::hud_vertical_percent(
+                            &app.settings.overlay, hud_real, crate::main_app::desktop_ppp(ui.ctx()),
+                        );
                         let hud_box = Rect::from_min_size(
                             Pos2::new(
                                 canvas_rect.left()
-                                    + pad
                                     + (app.settings.overlay.horizontal_pos / 100.0) * hud_avail_w,
-                                canvas_rect.top()
-                                    + pad
-                                    + (app.settings.overlay.vertical_pos / 100.0) * hud_avail_h,
+                                canvas_rect.top() + (vertical / 100.0) * hud_avail_h,
                             ),
                             hud_mini_sz,
                         );
@@ -429,7 +453,7 @@ impl MainApp {
                         let hov_avail_w =
                             (canvas_rect.width() - hover_mini_sz.x - pad * 2.0).max(1.0);
                         let hov_avail_h =
-                            (canvas_rect.height() - hover_mini_sz.y - pad * 2.0).max(1.0);
+                            (bottom - canvas_rect.top() - hover_mini_sz.y - pad * 2.0).max(1.0);
                         let hover_box = Rect::from_min_size(
                             Pos2::new(
                                 canvas_rect.left()
@@ -477,16 +501,17 @@ impl MainApp {
                                     app.apply_live_settings();
                                 } else if target == 2 {
                                     let nx =
-                                        ((p.x - hud_mini_sz.x * 0.5 - canvas_rect.left() - pad)
+                                        ((p.x - hud_mini_sz.x * 0.5 - canvas_rect.left())
                                             / hud_avail_w)
                                             .clamp(0.0, 1.0)
                                             * 100.0;
                                     let ny =
-                                        ((p.y - hud_mini_sz.y * 0.5 - canvas_rect.top() - pad)
+                                        ((p.y - hud_mini_sz.y * 0.5 - canvas_rect.top())
                                             / hud_avail_h)
                                             .clamp(0.0, 1.0)
                                             * 100.0;
                                     app.settings.overlay.horizontal_pos = nx.round();
+                                    app.settings.overlay.hud_use_work_area = false;
                                     app.settings.overlay.vertical_pos = ny.round();
                                     app.apply_live_settings();
                                 }
@@ -545,7 +570,7 @@ impl MainApp {
                         ui.add_space(6.0);
 
                         let (pv_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 74.0),
+                            Vec2::new(ui.available_width(), 88.0),
                             egui::Sense::hover(),
                         );
                         let pv_painter = ui.painter_at(pv_rect);
@@ -562,74 +587,14 @@ impl MainApp {
                             .left_click
                             .unwrap_or(XboxButton::A);
                         let (is_holding, hold_prog) = app.overlay_renderer.current_hover_progress();
-                        let show_ring = is_holding && hold_prog > 0.005;
-                        let s = app.settings.overlay.hover_scale.clamp(0.55, 1.60);
-                        let pop_sz = Vec2::new(
-                            (186.0 * s).min(pv_rect.width() - 16.0),
-                            (44.0 * s).min(pv_rect.height() - 12.0),
-                        );
-                        let pop_rect = Rect::from_center_size(pv_rect.center(), pop_sz);
-                        let pop_bg_pct = app
-                            .settings
-                            .overlay
-                            .hover_background_opacity
-                            .clamp(0.0, 100.0);
-                        let pop_cr = CornerRadius::same((7.0 * s).round().clamp(4.0, 12.0) as u8);
-                        if pop_bg_pct > 1.0 {
-                            let t = pop_bg_pct / 100.0;
-                            pv_painter.rect(
-                                pop_rect,
-                                pop_cr,
-                                Color32::from_rgba_unmultiplied(
-                                    colors.ink.r(),
-                                    colors.ink.g(),
-                                    colors.ink.b(),
-                                    (t * 255.0).round() as u8,
-                                ),
-                                Stroke::new(1.0_f32, with_alpha(colors.text, 0.35 * t)),
-                                StrokeKind::Middle,
-                            );
-                        } else if snapshot.overlay_drag_unlocked {
-                            pv_painter.rect(
-                                pop_rect,
-                                pop_cr,
-                                Color32::from_rgb(0x1D, 0x12, 0x20),
-                                Stroke::new(1.5_f32, colors.accent),
-                                StrokeKind::Middle,
-                            );
-                        }
-                        let icon_sz = (24.0 * s).clamp(15.0, 34.0);
-                        let icon_rect = Rect::from_min_size(
-                            Pos2::new(
-                                pop_rect.right() - 10.0 * s - icon_sz,
-                                pop_rect.center().y - icon_sz * 0.5,
-                            ),
-                            Vec2::splat(icon_sz),
-                        );
-                        draw_condensed_text(
-                            &pv_painter,
-                            Pos2::new(icon_rect.left() - 9.0 * s, pop_rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            if show_ring {
-                                "HOLD (DRAG)"
-                            } else {
-                                "LEFT CLICK"
-                            },
-                            (14.5 * s).clamp(10.0, 22.0),
-                            colors.text,
-                            1.0,
-                        );
-                        draw_xbox_button(
-                            &pv_painter,
-                            left_btn,
-                            icon_rect,
-                            &ButtonDrawParams {
-                                press_anim: if show_ring { 1.0 } else { 0.0 },
-                                hold_progress: hold_prog,
-                                show_hold_ring: show_ring,
-                                active_double_ring: !show_ring,
-                                ..Default::default()
-                            },
+                        let cfg = &app.settings.overlay;
+                        let size = OverlayRenderer::compute_hover_size(cfg);
+                        let fit = ((pv_rect.width() - 12.) / size.x).min(1.);
+                        crate::overlay_app::paint_link_prompt(
+                            &pv_painter, Rect::from_center_size(pv_rect.center(), size * fit),
+                            left_btn, cfg.hover_scale.clamp(0.55, 1.60) * fit,
+                            cfg.hover_background_opacity, if is_holding { 1. } else { 0. },
+                            is_holding, hold_prog, snapshot.overlay_drag_unlocked,
                         );
                     });
                 });

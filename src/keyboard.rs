@@ -329,7 +329,7 @@ pub fn viewport(ctx: &egui::Context, state: SharedOverlayState, pal: Palette, op
     }
     let [x, y, w, h] =
         win_input::pointer_work_area(crate::overlay_app::cursor_screen_pos_px().unwrap_or([0, 0]));
-    let ppp = ctx.pixels_per_point();
+    let ppp = crate::main_app::desktop_ppp(ctx);
     let size = Vec2::new(860., 322.)
         * ((w as f32 / ppp - 30.) / 860.)
             .min((h as f32 / ppp - 40.) / 322.)

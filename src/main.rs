@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod games;
 mod icon;
 mod updater;
 static RESTART: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -14,6 +15,8 @@ mod overlay_app;
 mod overlay_state;
 mod radial;
 mod win_input;
+#[cfg(windows)]
+mod desktop;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,10 +37,21 @@ fn main() {
         return;
     }
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--startup") {
+        // Windows Run entries do not inherit the portable app's directory.
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let _ = std::env::set_current_dir(dir);
+            }
+        }
+    }
     let initial_force_demo = args.iter().any(|a| a == "--demo" || a == "-d");
     let overlay_only = args.iter().any(|a| a == "--overlay-only");
 
     let settings_path = PathBuf::from("settings.json");
+    if !overlay_only && !args.iter().any(|a| a == "--startup") && !settings_path.with_file_name("onboarding.done").exists() {
+        main_app::welcome::ACTIVE.store(true, Ordering::Relaxed);
+    }
     let settings = match AppSettings::load_or_create(&settings_path) {
         Ok(s) => s,
         Err(err) => {
@@ -64,6 +78,7 @@ fn main() {
     let force_demo = Arc::new(AtomicBool::new(initial_force_demo));
     let demo_force_hover = Arc::new(AtomicBool::new(false));
 
+    games::start(running.clone());
     let battery_writer=battery::writer(overlay_state.clone(),running.clone());
     let xinput_handle = controller::spawn_xinput_backend(
         Arc::clone(&shared_settings),
@@ -73,10 +88,12 @@ fn main() {
         Arc::clone(&live_active),
     );
 
+    let hover_ctx = Arc::new(std::sync::OnceLock::new());
     let hover_handle = controller::spawn_cursor_hover_monitor(
         Arc::clone(&overlay_state),
         Arc::clone(&running),
         Arc::clone(&demo_force_hover),
+        Arc::clone(&hover_ctx),
     );
 
     let sim_running = Arc::clone(&running);
@@ -102,6 +119,7 @@ fn main() {
             "Orbit Overlay",
             options,
             Box::new(move |cc| {
+                let _ = hover_ctx.set(cc.egui_ctx.clone());
                 button_renderer::configure_gta6_fonts(&cc.egui_ctx);
                 Ok(Box::new(OverlayApp::new(state_clone, overlay_cfg, settings.palette())))
             }),
@@ -121,6 +139,7 @@ fn main() {
             APP_NAME,
             options,
             Box::new(move |cc| {
+                let _ = hover_ctx.set(cc.egui_ctx.clone());
                 button_renderer::configure_gta6_fonts(&cc.egui_ctx);
                 Ok(Box::new(MainApp::new(
                     app_settings,
@@ -143,7 +162,8 @@ fn main() {
     let _ = hover_handle.join();
     let _ = sim_handle.join();
     if let Some(path) = RESTART.get() {
-        let _ = std::process::Command::new(path).args(std::env::args_os().skip(1)).spawn();
+        let _ = std::process::Command::new(path)
+            .args(std::env::args_os().skip(1).filter(|arg| arg != "--startup")).spawn();
     }
 }
 

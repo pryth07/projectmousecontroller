@@ -1,4 +1,8 @@
+mod game_panel;
 mod appearance;
+pub(crate) mod welcome;
+mod sizing;
+pub(crate) use sizing::desktop_ppp;
 mod profiles;
 mod chrome;
 mod components;
@@ -27,7 +31,7 @@ use eframe::egui::{
 };
 
 use crate::button_renderer::{
-    active_condensed_font_id, configure_gta6_fonts, draw_circular_double_ring, draw_condensed_text,
+    active_condensed_font_id, configure_gta6_fonts, draw_circular_double_ring,
     draw_rect_double_ring, draw_xbox_button, with_alpha, ButtonDrawParams,
 };
 use crate::config::{
@@ -40,6 +44,7 @@ use crate::overlay_state::{OverlayState, SharedOverlayState, XboxButton};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
+    Games,
     Appearance,
     Main,
     Radial,
@@ -85,6 +90,11 @@ impl EditorTarget {
 }
 
 pub struct MainApp {
+    welcome: welcome::Welcome,
+    sizing: sizing::Sizing,
+    games: game_panel::Panel,
+    #[cfg(windows)]
+    desktop: crate::desktop::Desktop,
     updates: updates::Updates,
     settings: AppSettings,
     shared_settings: SharedSettings,
@@ -164,6 +174,11 @@ impl MainApp {
             .unwrap_or_else(|| "Macro_1".to_string());
 
         let mut app = Self {
+            welcome: Default::default(),
+            sizing: Default::default(),
+            #[cfg(windows)]
+            desktop: crate::desktop::Desktop::new(),
+            games: Default::default(),
             updates: updates::Updates::new(settings_path.with_file_name("update-channel.txt")),
             profiles: Default::default(),
             theme_editor: None,
@@ -345,12 +360,28 @@ impl MainApp {
 }
 
 impl eframe::App for MainApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.sizing.apply(ctx, input, self.settings.interface_size);
+        self.welcome.input(input);
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         crate::win_input::OVERLAY_CHROMA_KEY_F32
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if crate::desktop::exiting() || ctx.input(|i| i.viewport().close_requested()) {
+            // Stop submitting child viewports while eframe closes the root.
+            if !ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                ctx.request_repaint();
+            }
+            return;
+        }
         configure_gta6_fonts(ctx);
+        #[cfg(windows)]
+        self.desktop.update(_frame);
 
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if !is_maximized {
@@ -371,6 +402,7 @@ impl eframe::App for MainApp {
             if let Ok(guard) = self.shared_settings.read() {
                 self.settings.overlay.horizontal_pos = guard.overlay.horizontal_pos;
                 self.settings.overlay.vertical_pos = guard.overlay.vertical_pos;
+                self.settings.overlay.hud_use_work_area = guard.overlay.hud_use_work_area;
                 self.settings.overlay.hover_horizontal_pos = guard.overlay.hover_horizontal_pos;
                 self.settings.overlay.hover_vertical_pos = guard.overlay.hover_vertical_pos;
             }
@@ -394,7 +426,11 @@ impl eframe::App for MainApp {
             .frame(outer_frame)
             .show(ctx, |ui| {
                 colors.apply(ui);
-                self.render_shell(ui, &overlay_snapshot, is_maximized);
+                if self.welcome.showing() {
+                    self.welcome_screen(ui, &overlay_snapshot);
+                } else {
+                    self.render_shell(ui, &overlay_snapshot, is_maximized);
+                }
             });
 
         // Drive autonomous deferred viewports (stay active even when Orbit is minimized).
@@ -447,6 +483,7 @@ mod tests {
                 for tab in [
                     NavTab::Main,
                     NavTab::Settings,
+                    NavTab::Games,
                     NavTab::Appearance,
                     NavTab::Overlay,
                     NavTab::Macro,

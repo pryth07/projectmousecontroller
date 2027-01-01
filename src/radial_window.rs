@@ -159,11 +159,18 @@ unsafe fn upload(hwnd: HWND, pixels: &tiny_skia::Pixmap, pos: POINT) -> windows:
         cx: pixels.width() as i32,
         cy: pixels.height() as i32,
     };
+    upload_bgra(hwnd, size, Some(pos), true, |dst| dst.copy_from_slice(pixels.data()))
+}
+
+// Use a bottom-up DIB for OpenGL, which avoids flipping or copying the framebuffer.
+unsafe fn upload_bgra(
+    hwnd: HWND, size: SIZE, pos: Option<POINT>, top_down: bool, write: impl FnOnce(&mut [u8]),
+) -> windows::core::Result<()> {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: size.cx,
-            biHeight: -size.cy,
+            biHeight: if top_down { -size.cy } else { size.cy },
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -178,8 +185,8 @@ unsafe fn upload(hwnd: HWND, pixels: &tiny_skia::Pixmap, pos: POINT) -> windows:
         let _ = DeleteObject(dib.into());
         return Err(windows::core::Error::from_thread());
     }
-    // The top-down 32bpp DIB has exactly width * height * 4 writable bytes.
-    std::ptr::copy_nonoverlapping(pixels.data().as_ptr(), bits.cast(), pixels.data().len());
+    // A 32bpp DIB has no row padding. The slice is valid until DeleteObject.
+    write(std::slice::from_raw_parts_mut(bits.cast(), size.cx as usize * size.cy as usize * 4));
     let old = SelectObject(dc, dib.into());
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
@@ -190,7 +197,7 @@ unsafe fn upload(hwnd: HWND, pixels: &tiny_skia::Pixmap, pos: POINT) -> windows:
     let result = UpdateLayeredWindow(
         hwnd,
         None,
-        Some(&pos),
+        pos.as_ref().map(std::ptr::from_ref),
         Some(&size),
         Some(dc),
         Some(&POINT::default()),
@@ -202,6 +209,46 @@ unsafe fn upload(hwnd: HWND, pixels: &tiny_skia::Pixmap, pos: POINT) -> windows:
     let _ = DeleteDC(dc);
     let _ = DeleteObject(dib.into());
     result
+}
+
+/// Keep the antialiased coverage of the HUD and prompt instead of keying out
+/// only the fully transparent pixels and leaving a dark fringe.
+pub fn composite_hud(ctx: &egui::Context, title: &'static str) {
+    use eframe::{egui_glow::CallbackFn, glow::{self, HasContext}};
+    let rect = ctx.viewport_rect();
+    ctx.layer_painter(egui::LayerId::background()).add(egui::PaintCallback {
+        rect,
+        callback: std::sync::Arc::new(CallbackFn::new(|_, painter| unsafe {
+            let gl = painter.gl();
+            gl.clear_color(0., 0., 0., 0.);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        })),
+    });
+    ctx.debug_painter().add(egui::PaintCallback {
+        rect,
+        callback: std::sync::Arc::new(CallbackFn::new(move |info, painter| unsafe {
+            let [w, h] = info.screen_size_px;
+            if w == 0 || h == 0 { return; }
+            let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+            let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) else { return };
+            let mut bounds = RECT::default();
+            if GetClientRect(hwnd, &mut bounds).is_err()
+                || (bounds.right, bounds.bottom) != (w as i32, h as i32) { return; }
+            // winit can rewrite the extended style on resize and when enabling drag.
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if style & WS_EX_LAYERED.0 as isize == 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+            }
+            let size = SIZE { cx: w as i32, cy: h as i32 };
+            let result = upload_bgra(hwnd, size, None, false, |dst| {
+                painter.gl().read_pixels(0, 0, size.cx, size.cy, glow::BGRA, glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(dst)));
+            });
+            // Switching to color-key mode on a transient error prevents subsequent
+            // per-pixel uploads, leaving a stale bitmap when the popup is resized.
+            if let Err(err) = result { eprintln!("{title}: {err}"); }
+        })),
+    });
 }
 
 #[derive(PartialEq)]

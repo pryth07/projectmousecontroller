@@ -6,6 +6,17 @@ use std::path::Path;
 use crate::overlay_state::XboxButton;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InterfaceSize {
+    #[default]
+    Auto,
+    P90,
+    P100,
+    P115,
+    P130,
+    P150,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StudioTheme {
     #[default]
     ViceSunset,
@@ -32,6 +43,7 @@ pub struct CustomTheme {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub interface_size: InterfaceSize,
     pub theme: StudioTheme,
     pub custom_themes: Vec<CustomTheme>,
     /// Leave D-pad navigation to Windows while the mapper holds Alt for Alt+Tab.
@@ -88,7 +100,9 @@ pub struct OverlaySettings {
     pub horizontal_pos: f32,
     /// Vertical screen position percentage `0.0` (top) .. `100.0` (bottom). Default: `100.0` (bottom-left).
     pub vertical_pos: f32,
-    /// Scale factor for the Main HUD overlay (`0.55` .. `1.50`). Default: `0.90`.
+    /// Preserve the work-area position for defaults and profiles saved before edge placement.
+    pub hud_use_work_area: bool,
+    /// Scale factor for the Main HUD overlay (`0.55` .. `1.50`). Default: `1.00`.
     pub hud_scale: f32,
     /// Optional subtle HUD background opacity `0.0` .. `100.0`. Default: `0.0` (fully transparent).
     pub background_opacity: f32,
@@ -98,7 +112,7 @@ pub struct OverlaySettings {
     pub hover_horizontal_pos: f32,
     /// Vertical screen position percentage `0.0` (top) .. `100.0` (bottom) for the link pop-up.
     pub hover_vertical_pos: f32,
-    /// Scale factor for the clickable-link pop-up (`0.55` .. `1.60`). Default: `0.80`.
+    /// Scale factor for the clickable-link pop-up (`0.55` .. `1.60`). Default: `1.00`.
     pub hover_scale: f32,
     /// Optional subtle background opacity `0.0` .. `100.0` for the link pop-up. Default: `0.0` (transparent).
     pub hover_background_opacity: f32,
@@ -399,12 +413,13 @@ impl Default for OverlaySettings {
             visible_on_start: true,
             horizontal_pos: 0.0, // Default: Left
             vertical_pos: 100.0, // Default: Bottom -> Bottom-Left
-            hud_scale: 0.90,
+            hud_use_work_area: true,
+            hud_scale: 1.0,
             background_opacity: 0.0,
             cursor_hover_prompt: true,
             hover_horizontal_pos: 100.0, // Default: Right
             hover_vertical_pos: 100.0,   // Default: Bottom -> Bottom-Right
-            hover_scale: 0.80,
+            hover_scale: 1.0,
             hover_background_opacity: 0.0,
             width: 280.0,
             height: 580.0,
@@ -614,6 +629,7 @@ impl Default for AppSettings {
 
         Self {
             theme: StudioTheme::default(),
+            interface_size: InterfaceSize::Auto,
             custom_themes: Vec::new(),
             native_alt_tab_dpad: true,
             radial_enabled: true,
@@ -753,6 +769,8 @@ mod tests {
         let settings = AppSettings::default();
         let json = serde_json::to_string_pretty(&settings).expect("serialize");
         let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed.overlay.hud_scale, 1.0);
+        assert_eq!(parsed.overlay.hover_scale, 1.0);
         let bindings = parsed.parsed_bindings();
         assert!(!bindings.is_empty());
         assert_eq!(bindings[0].buttons.len(), 3);

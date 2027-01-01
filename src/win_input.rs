@@ -56,6 +56,16 @@ pub fn get_cursor_hover_info() -> CursorHoverInfo {
     CursorHoverInfo::default()
 }
 
+pub fn primary_screen_size() -> [i32; 2] {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        [GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)]
+    }
+    #[cfg(not(windows))]
+    [1920, 1080]
+}
+
 /// Returns the primary display work area `[left, top, width, height]` in physical pixels.
 pub fn get_work_area() -> [i32; 4] {
     #[cfg(windows)]
@@ -105,8 +115,10 @@ pub fn sync_overlay_window_win32(title: &str, visible: bool, mouse_passthrough: 
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex);
         }
 
-        // COLORREF is 0x00BBGGRR -> RGB(2, 1, 2) = 0x00020102
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0x00020102), 255, LWA_COLORKEY);
+        // SetLayeredWindowAttributes disables UpdateLayeredWindow on the same HWND.
+        if !matches!(title, crate::overlay_app::HUD_WINDOW_TITLE | crate::overlay_app::HOVER_WINDOW_TITLE) {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0x00020102), 255, LWA_COLORKEY);
+        }
 
         if visible {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -152,6 +164,9 @@ pub fn pointer_work_area([x, y]: [i32; 2]) -> [i32; 4] {
 #[cfg(windows)]
 #[path = "radial_window.rs"]
 mod radial_window;
+
+#[cfg(windows)]
+pub use radial_window::composite_hud;
 
 #[cfg(windows)]
 pub use radial_window::prepare_radial_window;
@@ -253,6 +268,12 @@ pub fn warn_if_already_running() -> bool {
             let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
             if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())) {
                 if !hwnd.is_invalid() {
+                    if title == crate::APP_NAME {
+                        if !std::env::args_os().any(|a| a == "--startup") {
+                            crate::desktop::restore(hwnd);
+                        }
+                        return true;
+                    }
                     let msg: Vec<u16> = "Orbit is already running.\nClose the existing instance first to avoid double inputs."
                         .encode_utf16()
                         .chain(std::iter::once(0))
